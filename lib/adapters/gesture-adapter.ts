@@ -1,0 +1,104 @@
+import type { EditorId, ObservedContext, Rect } from '../contracts'
+import { CanvasmithError } from '../errors'
+import { center } from '../input-driver'
+import type { AdapterDependencies, DrawingAdapter, FixtureReceipt } from './types'
+
+type Tool = 'selection' | 'rectangle' | 'arrow'
+
+export abstract class GestureAdapter implements DrawingAdapter {
+  abstract readonly id: EditorId
+  abstract readonly shortcuts: Readonly<Record<Tool, { key: string; code: string }>>
+  readonly capabilities = {
+    operations: ['createShape', 'setLabel', 'moveShape', 'connectShapes', 'select'] as const,
+    shapeKinds: ['rectangle', 'text', 'arrow'] as const,
+    selection: 'observed' as const,
+    readback: 'ui' as const
+  }
+
+  protected context?: ObservedContext
+  constructor(protected readonly deps: AdapterDependencies) {}
+
+  async attach() {
+    const context = await this.deps.observe()
+    if (context.editorId !== this.id) throw new CanvasmithError('unsupported_page', `Expected ${this.id}, found ${context.editorId}.`)
+    this.context = context
+    return context
+  }
+
+  async dispose() { /* The runtime owns the shared debugger attachment. */ }
+
+  protected async activateTool(tool: Tool, signal: AbortSignal) {
+    const shortcut = this.shortcuts[tool]
+    await this.deps.driver.key(shortcut.key, shortcut.code, signal)
+  }
+
+  protected fixtureRects(canvas: Rect) {
+    const width = Math.min(180, Math.max(120, canvas.width * 0.18))
+    const height = Math.min(96, Math.max(72, canvas.height * 0.13))
+    const gap = Math.min(150, canvas.width * 0.12)
+    const total = width * 2 + gap
+    const x = Math.max(canvas.x + 36, canvas.x + (canvas.width - total) / 2)
+    const y = Math.max(canvas.y + 90, canvas.y + canvas.height * 0.35)
+    return {
+      first: { x, y, width, height },
+      second: { x: x + width + gap, y, width, height }
+    }
+  }
+
+  private async createLabeledRect(rect: Rect, label: string, signal: AbortSignal) {
+    await this.activateTool('rectangle', signal)
+    await this.deps.driver.drag(
+      { x: rect.x, y: rect.y },
+      { x: rect.x + rect.width, y: rect.y + rect.height },
+      signal,
+      `Create ${label}`
+    )
+    await this.deps.driver.click(center(rect), signal, `Label ${label}`, 2)
+    await this.deps.driver.typeText(label, signal, center(rect))
+    await this.deps.driver.key('Enter', 'Enter', signal, 2)
+    await this.deps.driver.key('Escape', 'Escape', signal)
+  }
+
+  async runConnectionFixture(signal: AbortSignal): Promise<FixtureReceipt> {
+    this.deps.setStage('reading-selection', 'Reading the active editor and canvas bounds')
+    const context = await this.deps.observe()
+    if (this.context?.contextToken !== context.contextToken) this.context = context
+
+    this.deps.setStage('planning-layout', 'Placing two labeled steps and one connector')
+    const { first, second } = this.fixtureRects(context.canvas)
+    const before = await this.deps.driver.screenshotFingerprint()
+
+    this.deps.setStage('drawing', 'Creating native shapes through editor input')
+    await this.createLabeledRect(first, 'Start', signal)
+    await this.createLabeledRect(second, 'Finish', signal)
+
+    await this.activateTool('arrow', signal)
+    await this.deps.driver.drag(
+      { x: first.x + first.width, y: first.y + first.height / 2 },
+      { x: second.x, y: second.y + second.height / 2 },
+      signal,
+      'Connect shapes'
+    )
+
+    await this.activateTool('selection', signal)
+    await this.deps.driver.drag(
+      center(second),
+      { x: center(second).x, y: center(second).y + 70 },
+      signal,
+      'Move Finish'
+    )
+    await this.deps.driver.click({ x: center(second).x, y: center(second).y + 70 }, signal, 'Select Finish')
+
+    this.deps.setStage('verifying', 'Checking the visible editor result')
+    const after = await this.deps.driver.screenshotFingerprint()
+    const changed = before !== after
+    await this.deps.driver.notify({ type: 'verify', x: center(second).x, y: center(second).y + 70, label: changed ? 'Visible change observed' : 'No visible change' })
+    if (!changed) throw new CanvasmithError('verification_failed', 'The editor did not show a visible change. No semantic connector claim was made.')
+    return {
+      verified: 'ui-observation',
+      changed,
+      operations: ['createShape', 'setLabel', 'connectShapes', 'moveShape', 'select'],
+      undo: 'multiple-steps'
+    }
+  }
+}
