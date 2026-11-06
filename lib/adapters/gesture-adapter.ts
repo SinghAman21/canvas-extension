@@ -54,9 +54,11 @@ export abstract class GestureAdapter implements DrawingAdapter {
       signal,
       `Create ${label}`
     )
-    await this.deps.driver.click(center(rect), signal, `Label ${label}`, 2)
+    // Excalidraw and tldraw enter shape-label editing from a selected shape with Enter.
+    // A double click was less reliable because it can be interpreted as a canvas gesture.
+    await this.deps.driver.click(center(rect), signal, `Select ${label}`)
+    await this.deps.driver.key('Enter', 'Enter', signal)
     await this.deps.driver.typeText(label, signal, center(rect))
-    await this.deps.driver.key('Enter', 'Enter', signal, 2)
     await this.deps.driver.key('Escape', 'Escape', signal)
   }
 

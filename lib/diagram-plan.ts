@@ -63,31 +63,81 @@ export function summarizeDiagramPlan(plan: DiagramPlan): DiagramPlanSummary {
 }
 
 export function layoutDiagramPlan(plan: DiagramPlan, canvas: Rect): PositionedDiagramPlan {
-  const nodeWidth = Math.min(190, Math.max(130, Math.floor(canvas.width * 0.22)))
-  const nodeHeight = Math.min(96, Math.max(72, Math.floor(canvas.height * 0.15)))
-  const horizontalGap = Math.min(120, Math.max(56, Math.floor(canvas.width * 0.08)))
-  const verticalGap = Math.min(100, Math.max(52, Math.floor(canvas.height * 0.09)))
-  const columns = Math.max(1, Math.min(plan.nodes.length, Math.floor((canvas.width - 72 + horizontalGap) / (nodeWidth + horizontalGap))))
-  const rows = Math.ceil(plan.nodes.length / columns)
-  const contentWidth = columns * nodeWidth + (columns - 1) * horizontalGap
-  const contentHeight = rows * nodeHeight + (rows - 1) * verticalGap
-  const startX = canvas.x + Math.max(36, (canvas.width - contentWidth) / 2)
-  const startY = canvas.y + Math.max(72, (canvas.height - contentHeight) / 2)
+  const nodeWidth = Math.min(200, Math.max(140, Math.floor(canvas.width * 0.18)))
+  const nodeHeight = Math.min(96, Math.max(72, Math.floor(canvas.height * 0.13)))
+  const horizontalGap = Math.min(150, Math.max(82, Math.floor(canvas.width * 0.1)))
+  const verticalGap = Math.min(96, Math.max(48, Math.floor(canvas.height * 0.07)))
+  const nodeOrder = new Map(plan.nodes.map((node, index) => [node.id, index]))
+  const predecessors = new Map(plan.nodes.map(node => [node.id, [] as string[]]))
+  const successors = new Map(plan.nodes.map(node => [node.id, [] as string[]]))
+  for (const edge of plan.edges) {
+    predecessors.get(edge.to)!.push(edge.from)
+    successors.get(edge.from)!.push(edge.to)
+  }
 
-  return {
-    ...plan,
-    nodes: plan.nodes.map((node, index) => {
-      const column = index % columns
-      const row = Math.floor(index / columns)
-      return {
-        ...node,
-        rect: {
-          x: startX + column * (nodeWidth + horizontalGap),
-          y: startY + row * (nodeHeight + verticalGap),
-          width: nodeWidth,
-          height: nodeHeight
-        }
-      }
+  // Kahn's traversal gives every acyclic dependency a stable left-to-right layer.
+  // Nodes participating in a cycle are assigned after the acyclic frontier, keeping
+  // their ordering deterministic without pretending the cycle can be topologically sorted.
+  const indegree = new Map(plan.nodes.map(node => [node.id, predecessors.get(node.id)!.length]))
+  const ready = plan.nodes.filter(node => indegree.get(node.id) === 0).map(node => node.id)
+  const layers = new Map<string, number>()
+  while (ready.length) {
+    ready.sort((left, right) => nodeOrder.get(left)! - nodeOrder.get(right)!)
+    const id = ready.shift()!
+    const layer = layers.get(id) ?? 0
+    layers.set(id, layer)
+    for (const target of successors.get(id)!) {
+      layers.set(target, Math.max(layers.get(target) ?? 0, layer + 1))
+      const nextIndegree = indegree.get(target)! - 1
+      indegree.set(target, nextIndegree)
+      if (nextIndegree === 0) ready.push(target)
+    }
+  }
+  let lastLayer = Math.max(0, ...layers.values())
+  for (const node of plan.nodes) {
+    if (!layers.has(node.id)) layers.set(node.id, ++lastLayer)
+  }
+
+  const columns = new Map<number, DiagramNode[]>()
+  for (const node of plan.nodes) {
+    const layer = layers.get(node.id)!
+    const column = columns.get(layer) ?? []
+    column.push(node)
+    columns.set(layer, column)
+  }
+  const orderedLayers = [...columns.keys()].sort((left, right) => left - right)
+  for (const layer of orderedLayers) {
+    columns.get(layer)!.sort((left, right) => {
+      const leftParents = predecessors.get(left.id)!
+      const rightParents = predecessors.get(right.id)!
+      const average = (parents: string[]) => parents.length
+        ? parents.reduce((sum, parent) => sum + (nodeOrder.get(parent) ?? 0), 0) / parents.length
+        : nodeOrder.get(parents[0] ?? '') ?? 0
+      return average(leftParents) - average(rightParents) || nodeOrder.get(left.id)! - nodeOrder.get(right.id)!
     })
   }
+
+  const contentWidth = orderedLayers.length * nodeWidth + Math.max(0, orderedLayers.length - 1) * horizontalGap
+  const maxRows = Math.max(...[...columns.values()].map(column => column.length))
+  const contentHeight = maxRows * nodeHeight + Math.max(0, maxRows - 1) * verticalGap
+  const startX = canvas.x + Math.max(36, (canvas.width - contentWidth) / 2)
+  const startY = canvas.y + Math.max(54, (canvas.height - contentHeight) / 2)
+  const positioned = new Map<string, PositionedDiagramNode>()
+
+  orderedLayers.forEach((layer, columnIndex) => {
+    const column = columns.get(layer)!
+    const columnHeight = column.length * nodeHeight + Math.max(0, column.length - 1) * verticalGap
+    const columnY = startY + Math.max(0, (contentHeight - columnHeight) / 2)
+    column.forEach((node, rowIndex) => positioned.set(node.id, {
+      ...node,
+      rect: {
+        x: startX + columnIndex * (nodeWidth + horizontalGap),
+        y: columnY + rowIndex * (nodeHeight + verticalGap),
+        width: nodeWidth,
+        height: nodeHeight
+      }
+    }))
+  })
+
+  return { ...plan, nodes: plan.nodes.map(node => positioned.get(node.id)!) }
 }
