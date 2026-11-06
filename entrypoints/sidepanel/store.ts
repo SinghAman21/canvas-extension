@@ -25,7 +25,7 @@ type PanelState = {
 
 export const usePanelStore = create<PanelState>(set => ({
   status: initialStatus,
-  settings: { provider: 'openai', model: '', hasApiKey: false },
+  settings: { provider: 'openai', model: '', hasApiKey: false, cursorVisible: true },
   busy: false,
   prompt: '',
   setStatus: status => set({ status }),

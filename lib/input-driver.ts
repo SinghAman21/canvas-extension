@@ -18,7 +18,8 @@ export class CdpInputDriver {
 
   constructor(
     readonly tabId: number,
-    private readonly onCursor: (event: CursorEvent) => Promise<void>
+    private readonly onCursor: (event: CursorEvent) => Promise<void>,
+    private readonly fast = false
   ) {}
 
   get isAttached() { return this.attached }
@@ -45,7 +46,7 @@ export class CdpInputDriver {
   async moveTo(point: Point, signal: AbortSignal, label?: string) {
     const start = this.cursor
     const distance = Math.hypot(point.x - start.x, point.y - start.y)
-    const steps = Math.max(4, Math.min(24, Math.ceil(distance / 32)))
+    const steps = this.fast ? 1 : Math.max(4, Math.min(24, Math.ceil(distance / 32)))
     for (let index = 1; index <= steps; index++) {
       if (signal.aborted) throw new CanvasmithError('cancelled', 'Run stopped.')
       const t = index / steps
@@ -54,7 +55,7 @@ export class CdpInputDriver {
       const y = start.y + (point.y - start.y) * eased
       await this.onCursor({ type: 'move', x, y, label })
       await this.command('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
-      await delay(8, signal)
+      if (!this.fast) await delay(8, signal)
     }
     this.cursor = point
   }
@@ -65,12 +66,12 @@ export class CdpInputDriver {
     await this.command('Input.dispatchMouseEvent', {
       type: 'mousePressed', ...point, button: 'left', buttons: 1, clickCount
     })
-    await delay(45, signal)
+    await delay(this.fast ? 12 : 45, signal)
     await this.onCursor({ type: 'up', ...point, label })
     await this.command('Input.dispatchMouseEvent', {
       type: 'mouseReleased', ...point, button: 'left', buttons: 0, clickCount
     })
-    await delay(80, signal)
+    await delay(this.fast ? 20 : 80, signal)
   }
 
   async drag(from: Point, to: Point, signal: AbortSignal, label?: string) {
@@ -79,7 +80,7 @@ export class CdpInputDriver {
     await this.command('Input.dispatchMouseEvent', {
       type: 'mousePressed', ...from, button: 'left', buttons: 1, clickCount: 1
     })
-    const steps = 18
+    const steps = this.fast ? 4 : 18
     for (let index = 1; index <= steps; index++) {
       if (signal.aborted) throw new CanvasmithError('cancelled', 'Run stopped.')
       const t = index / steps
@@ -89,14 +90,14 @@ export class CdpInputDriver {
       await this.command('Input.dispatchMouseEvent', {
         type: 'mouseMoved', x, y, button: 'left', buttons: 1
       })
-      await delay(12, signal)
+      if (!this.fast) await delay(12, signal)
     }
     await this.onCursor({ type: 'up', ...to, label })
     await this.command('Input.dispatchMouseEvent', {
       type: 'mouseReleased', ...to, button: 'left', buttons: 0, clickCount: 1
     })
     this.cursor = to
-    await delay(120, signal)
+    await delay(this.fast ? 25 : 120, signal)
   }
 
   async key(key: string, code: string, signal: AbortSignal, modifiers = 0) {
@@ -108,14 +109,14 @@ export class CdpInputDriver {
     await this.command('Input.dispatchKeyEvent', {
       type: 'keyUp', key, code, modifiers, windowsVirtualKeyCode
     })
-    await delay(70, signal)
+    await delay(this.fast ? 20 : 70, signal)
   }
 
   async typeText(text: string, signal: AbortSignal, point = this.cursor) {
     if (signal.aborted) throw new CanvasmithError('cancelled', 'Run stopped.')
     await this.onCursor({ type: 'typing', ...point, label: text })
     await this.command('Input.insertText', { text })
-    await delay(100, signal)
+    await delay(this.fast ? 25 : 100, signal)
   }
 
   async screenshotFingerprint() {

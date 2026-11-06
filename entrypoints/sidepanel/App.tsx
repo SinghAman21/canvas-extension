@@ -5,7 +5,7 @@ import {
 } from 'lucide-react'
 import {
   PROTOCOL_VERSION, makeRequest,
-  type BackgroundEvent, type ConnectionStatus, type ProviderSettings,
+  type BackgroundEvent, type ConnectionStatus, type EditorId, type EditorSkillStatus, type ProviderSettings,
   type RunStage, type RuntimeResponse
 } from '../../lib/contracts'
 import { usePanelStore } from './store'
@@ -81,19 +81,26 @@ function SkillChips({ editorId }: Pick<ConnectionStatus, 'editorId'>) {
   )
 }
 
-function SettingsPanel({ onClose }: { onClose(): void }) {
+function SettingsPanel({ editorId, onClose }: { editorId?: EditorId; onClose(): void }) {
   const settings = usePanelStore(state => state.settings)
   const setSettings = usePanelStore(state => state.setSettings)
   const setError = usePanelStore(state => state.setError)
   const [provider, setProvider] = useState(settings.provider)
   const [model, setModel] = useState(settings.model)
   const [apiKey, setApiKey] = useState('')
+  const [cursorVisible, setCursorVisible] = useState(settings.cursorVisible)
+  const [skill, setSkill] = useState<EditorSkillStatus>()
   const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    if (!editorId) { setSkill(undefined); return }
+    void request<EditorSkillStatus>('GET_EDITOR_SKILL', { editorId }).then(setSkill).catch(error => setError(error instanceof Error ? error.message : String(error)))
+  }, [editorId, setError])
 
   async function save() {
     setSaving(true); setError(undefined)
     try {
-      const value = await request<ProviderSettings>('SAVE_SETTINGS', { provider, model, apiKey })
+      const value = await request<ProviderSettings>('SAVE_SETTINGS', { provider, model, apiKey, cursorVisible })
       setSettings(value); setApiKey('')
     } catch (error) { setError(error instanceof Error ? error.message : String(error)) }
     finally { setSaving(false) }
@@ -102,6 +109,25 @@ function SettingsPanel({ onClose }: { onClose(): void }) {
   async function forget() {
     const value = await request<ProviderSettings>('FORGET_KEY')
     setSettings(value); setApiKey('')
+  }
+
+  async function importSkill(file?: File) {
+    if (!editorId || !file) return
+    setSaving(true); setError(undefined)
+    try {
+      const content = await file.text()
+      const value = await request<EditorSkillStatus>('SAVE_EDITOR_SKILL', { editorId, content })
+      setSkill(value)
+    } catch (error) { setError(error instanceof Error ? error.message : String(error)) }
+    finally { setSaving(false) }
+  }
+
+  async function removeSkill() {
+    if (!editorId) return
+    setSaving(true); setError(undefined)
+    try { setSkill(await request<EditorSkillStatus>('REMOVE_EDITOR_SKILL', { editorId })) }
+    catch (error) { setError(error instanceof Error ? error.message : String(error)) }
+    finally { setSaving(false) }
   }
 
   return (
@@ -113,6 +139,8 @@ function SettingsPanel({ onClose }: { onClose(): void }) {
       </select></label>
       <label>Exact model ID<input value={model} onChange={event => setModel(event.target.value)} placeholder="e.g. gpt-5.1" /></label>
       <label>API key<div className="key-field"><KeyRound size={15} /><input value={apiKey} onChange={event => setApiKey(event.target.value)} type="password" placeholder={settings.hasApiKey ? 'Key saved for this session' : 'Enter API key'} /></div></label>
+      <label className="toggle-field"><input type="checkbox" checked={cursorVisible} onChange={event => setCursorVisible(event.target.checked)} />Show Canvasmith cursor while testing or applying</label>
+      <div className="skill-import"><span>Editor skill{editorId ? ` · ${editorId}` : ''}</span>{editorId ? <><input type="file" accept=".md,.txt,text/markdown,text/plain" disabled={saving} onChange={event => void importSkill(event.target.files?.[0])} /><small>{skill?.hasCustomSkill ? `Custom skill loaded (${skill.customSkillCharacters} characters). It is sent only for ${editorId} plans.` : `Packaged ${editorId} skill v${skill?.packagedVersion ?? '1.0.0'} is active.`}</small>{skill?.hasCustomSkill && <button className="button secondary" onClick={() => void removeSkill()} disabled={saving}>Remove custom skill</button>}</> : <small>Connect an editor to import a scoped custom skill.</small>}</div>
       <div className="sheet-actions"><button className="button secondary" onClick={forget} disabled={!settings.hasApiKey}>Forget key</button><button className="button primary" onClick={save} disabled={saving || !model.trim()}>{saving ? 'Saving…' : 'Save session'}</button></div>
       <div className="notice"><ShieldCheck size={16} /><span>Prompts are sent directly to the selected provider only when you press Send. Credentials remain in session storage.</span></div>
     </div>
@@ -193,7 +221,7 @@ export function App() {
       <SkillChips editorId={status.editorId} />
 
       <footer><span>{settings.hasApiKey ? `${settings.provider} · ${settings.model}` : 'No model configured'}</span><span>MV3 · session {status.runId?.slice(0, 6) ?? 'idle'}</span></footer>
-      {showSettings && <SettingsPanel onClose={() => setShowSettings(false)} />}
+      {showSettings && <SettingsPanel editorId={status.editorId} onClose={() => setShowSettings(false)} />}
     </main>
   )
 }

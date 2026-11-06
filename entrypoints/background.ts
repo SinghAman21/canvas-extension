@@ -7,14 +7,15 @@ import { planDiagram } from '../lib/planner'
 import {
   PROTOCOL_VERSION, panelRequestSchema,
   type BackgroundEvent, type ConnectionStatus, type ObservedContext,
-  type ProviderSettings, type RuntimeResponse
+  type EditorId, type EditorSkillStatus, type ProviderSettings, type RuntimeResponse
 } from '../lib/contracts'
 import { CanvasmithError } from '../lib/errors'
 import { CdpInputDriver } from '../lib/input-driver'
 import { identifyEditor, isSupportedUrl } from '../lib/sites'
 
 const SETTINGS_KEY = 'canvasmith-provider-settings'
-type StoredSettings = { provider: ProviderSettings['provider']; model: string; apiKey?: string }
+const customSkillKey = (editorId: EditorId) => `canvasmith-custom-skill:${editorId}`
+type StoredSettings = { provider: ProviderSettings['provider']; model: string; apiKey?: string; cursorVisible?: boolean }
 
 class ExtensionRuntime {
   private status: ConnectionStatus = {
@@ -94,9 +95,10 @@ class ExtensionRuntime {
     if (this.abortController) throw new CanvasmithError('run_in_progress', 'A run is already active.')
 
     const tabId = this.status.tabId
+    const { cursorVisible } = await this.getSettings()
     const controller = new AbortController()
     const driver = new CdpInputDriver(tabId, async event => {
-      await chrome.tabs.sendMessage(tabId, { target: 'content', kind: 'CURSOR_EVENT', payload: event }).catch(() => {})
+      if (cursorVisible) await chrome.tabs.sendMessage(tabId, { target: 'content', kind: 'CURSOR_EVENT', payload: event }).catch(() => {})
     })
     this.abortController = controller
     const runId = crypto.randomUUID()
@@ -135,6 +137,38 @@ class ExtensionRuntime {
     }
   }
 
+  private async customSkill(editorId: EditorId) {
+    const stored = await chrome.storage.local.get(customSkillKey(editorId))
+    const value = stored[customSkillKey(editorId)]
+    return typeof value === 'string' ? value : null
+  }
+
+  async getEditorSkill(payload: unknown): Promise<EditorSkillStatus> {
+    const request = v.parse(v.object({ editorId: v.picklist(['excalidraw', 'tldraw', 'drawio']) }), payload)
+    const custom = await this.customSkill(request.editorId)
+    return {
+      editorId: request.editorId,
+      packagedVersion: '1.0.0',
+      hasCustomSkill: Boolean(custom),
+      customSkillCharacters: custom?.length ?? 0
+    }
+  }
+
+  async saveEditorSkill(payload: unknown): Promise<EditorSkillStatus> {
+    const request = v.parse(v.object({
+      editorId: v.picklist(['excalidraw', 'tldraw', 'drawio']),
+      content: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(12000))
+    }), payload)
+    await chrome.storage.local.set({ [customSkillKey(request.editorId)]: request.content })
+    return this.getEditorSkill({ editorId: request.editorId })
+  }
+
+  async removeEditorSkill(payload: unknown): Promise<EditorSkillStatus> {
+    const request = v.parse(v.object({ editorId: v.picklist(['excalidraw', 'tldraw', 'drawio']) }), payload)
+    await chrome.storage.local.remove(customSkillKey(request.editorId))
+    return this.getEditorSkill({ editorId: request.editorId })
+  }
+
   async planPrompt(payload: unknown) {
     if (!this.status.connected || !this.status.tabId) {
       throw new CanvasmithError('not_attached', 'Connect to a supported editor before sending a prompt.')
@@ -146,8 +180,9 @@ class ExtensionRuntime {
       provider: stored?.provider ?? 'openai',
       model: stored?.model ?? '',
       hasApiKey: Boolean(stored?.apiKey),
+      cursorVisible: stored?.cursorVisible ?? true,
       apiKey: stored?.apiKey
-    }, request.prompt)
+    }, request.prompt, this.status.editorId!, await this.customSkill(this.status.editorId!))
     const context = await this.observe(this.status.tabId)
     this.pendingPlan = layoutDiagramPlan(plan, context.canvas)
     this.publish({
@@ -175,13 +210,14 @@ class ExtensionRuntime {
 
     const tabId = this.status.tabId
     const plan = this.pendingPlan
+    const { cursorVisible } = await this.getSettings()
     const controller = new AbortController()
     const driver = new CdpInputDriver(tabId, async event => {
-      await chrome.tabs.sendMessage(tabId, { target: 'content', kind: 'CURSOR_EVENT', payload: event }).catch(() => {})
-    })
+      if (cursorVisible) await chrome.tabs.sendMessage(tabId, { target: 'content', kind: 'CURSOR_EVENT', payload: event }).catch(() => {})
+    }, true)
     this.abortController = controller
     const runId = crypto.randomUUID()
-    this.publish({ runId, stage: 'drawing', detail: 'Temporarily enabling browser control to apply the approved plan.', error: undefined })
+    this.publish({ runId, stage: 'drawing', detail: 'Temporarily enabling browser control to apply the approved plan quickly.', error: undefined })
     try {
       await driver.attach()
       this.driver = driver
@@ -261,7 +297,8 @@ class ExtensionRuntime {
     return {
       provider: stored?.provider ?? 'openai',
       model: stored?.model ?? '',
-      hasApiKey: Boolean(stored?.apiKey)
+      hasApiKey: Boolean(stored?.apiKey),
+      cursorVisible: stored?.cursorVisible ?? true
     }
   }
 
@@ -269,14 +306,16 @@ class ExtensionRuntime {
     const schema = v.object({
       provider: v.picklist(['openai', 'anthropic', 'google', 'groq', 'xai']),
       model: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(160)),
-      apiKey: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(512)))
+      apiKey: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(512))),
+      cursorVisible: v.boolean()
     })
     const next = v.parse(schema, payload)
     const previous = (await chrome.storage.session.get(SETTINGS_KEY))[SETTINGS_KEY] as StoredSettings | undefined
     await chrome.storage.session.set({
       [SETTINGS_KEY]: {
         provider: next.provider, model: next.model,
-        apiKey: next.apiKey || previous?.apiKey
+        apiKey: next.apiKey || previous?.apiKey,
+        cursorVisible: next.cursorVisible
       } satisfies StoredSettings
     })
     return this.getSettings()
@@ -284,7 +323,7 @@ class ExtensionRuntime {
 
   async forgetKey() {
     const stored = (await chrome.storage.session.get(SETTINGS_KEY))[SETTINGS_KEY] as StoredSettings | undefined
-    if (stored) await chrome.storage.session.set({ [SETTINGS_KEY]: { provider: stored.provider, model: stored.model } })
+    if (stored) await chrome.storage.session.set({ [SETTINGS_KEY]: { provider: stored.provider, model: stored.model, cursorVisible: stored.cursorVisible ?? true } })
     return this.getSettings()
   }
 }
@@ -326,6 +365,9 @@ export default defineBackground(() => {
           case 'GET_SETTINGS': value = await runtime.getSettings(); break
           case 'SAVE_SETTINGS': value = await runtime.saveSettings(request.payload); break
           case 'FORGET_KEY': value = await runtime.forgetKey(); break
+          case 'GET_EDITOR_SKILL': value = await runtime.getEditorSkill(request.payload); break
+          case 'SAVE_EDITOR_SKILL': value = await runtime.saveEditorSkill(request.payload); break
+          case 'REMOVE_EDITOR_SKILL': value = await runtime.removeEditorSkill(request.payload); break
         }
         return { ok: true, requestId: request.requestId, value }
       } catch (error) {

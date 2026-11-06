@@ -1,10 +1,11 @@
-import type { ProviderSettings } from './contracts'
+import type { EditorId, ProviderSettings } from './contracts'
 import { parseDiagramPlan, type DiagramPlan } from './diagram-plan'
 import { CanvasmithError } from './errors'
+import { buildPlannerInstruction } from './skills'
 
 type ProviderCredentials = ProviderSettings & { apiKey?: string }
 
-const systemPrompt = `You are Canvasmith's diagram planner. Convert the user's request into one concise JSON object only, with no markdown or explanation. The JSON schema is: {"title":"string","nodes":[{"id":"stable-id","label":"short visible label","shape":"rectangle"}],"edges":[{"from":"node-id","to":"node-id","label":"optional short label"}]}. Use 1 to 12 nodes and at most 24 edges. IDs must start with a letter and contain only letters, digits, hyphens, or underscores. Do not emit coordinates: Canvasmith applies deterministic layout locally.`
+const planSchemaInstruction = `Return one concise JSON object only, with no Markdown or explanation. The JSON schema is: {"title":"string","nodes":[{"id":"stable-id","label":"short visible label","shape":"rectangle"}],"edges":[{"from":"node-id","to":"node-id","label":"optional short label"}]}. Use 1 to 12 nodes and at most 24 edges. IDs must start with a letter and contain only letters, digits, hyphens, or underscores. Do not emit coordinates: Canvasmith applies deterministic layout locally.`
 
 function extractJson(text: string) {
   const trimmed = text.trim()
@@ -43,7 +44,7 @@ function requireConfiguration(settings: ProviderCredentials) {
   return { model: settings.model.trim(), apiKey: settings.apiKey.trim() }
 }
 
-async function requestOpenAiCompatible(endpoint: string, settings: ProviderCredentials, prompt: string) {
+async function requestOpenAiCompatible(endpoint: string, settings: ProviderCredentials, prompt: string, systemPrompt: string) {
   const { model, apiKey } = requireConfiguration(settings)
   const body = await requestJson(endpoint, {
     method: 'POST',
@@ -63,7 +64,7 @@ async function requestOpenAiCompatible(endpoint: string, settings: ProviderCrede
   return content
 }
 
-async function requestAnthropic(settings: ProviderCredentials, prompt: string) {
+async function requestAnthropic(settings: ProviderCredentials, prompt: string, systemPrompt: string) {
   const { model, apiKey } = requireConfiguration(settings)
   const body = await requestJson('https://api.anthropic.com/v1/messages', {
     method: 'POST',
@@ -85,7 +86,7 @@ async function requestAnthropic(settings: ProviderCredentials, prompt: string) {
   return content
 }
 
-async function requestGoogle(settings: ProviderCredentials, prompt: string) {
+async function requestGoogle(settings: ProviderCredentials, prompt: string, systemPrompt: string) {
   const { model, apiKey } = requireConfiguration(settings)
   const body = await requestJson(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
     method: 'POST',
@@ -101,17 +102,18 @@ async function requestGoogle(settings: ProviderCredentials, prompt: string) {
   return content
 }
 
-export async function planDiagram(settings: ProviderCredentials, prompt: string): Promise<DiagramPlan> {
+export async function planDiagram(settings: ProviderCredentials, prompt: string, editorId: EditorId, customSkill?: string | null): Promise<DiagramPlan> {
   const normalizedPrompt = prompt.trim()
   if (!normalizedPrompt) throw new CanvasmithError('invalid_plan', 'Describe the diagram you want to create before sending it.')
 
+  const systemPrompt = `${buildPlannerInstruction(editorId, customSkill)}\n\n${planSchemaInstruction}`
   let content: string
   switch (settings.provider) {
-    case 'openai': content = await requestOpenAiCompatible('https://api.openai.com/v1/chat/completions', settings, normalizedPrompt); break
-    case 'groq': content = await requestOpenAiCompatible('https://api.groq.com/openai/v1/chat/completions', settings, normalizedPrompt); break
-    case 'xai': content = await requestOpenAiCompatible('https://api.x.ai/v1/chat/completions', settings, normalizedPrompt); break
-    case 'anthropic': content = await requestAnthropic(settings, normalizedPrompt); break
-    case 'google': content = await requestGoogle(settings, normalizedPrompt); break
+    case 'openai': content = await requestOpenAiCompatible('https://api.openai.com/v1/chat/completions', settings, normalizedPrompt, systemPrompt); break
+    case 'groq': content = await requestOpenAiCompatible('https://api.groq.com/openai/v1/chat/completions', settings, normalizedPrompt, systemPrompt); break
+    case 'xai': content = await requestOpenAiCompatible('https://api.x.ai/v1/chat/completions', settings, normalizedPrompt, systemPrompt); break
+    case 'anthropic': content = await requestAnthropic(settings, normalizedPrompt, systemPrompt); break
+    case 'google': content = await requestGoogle(settings, normalizedPrompt, systemPrompt); break
   }
 
   try {

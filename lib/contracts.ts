@@ -36,11 +36,19 @@ export type ProviderSettings = {
   provider: 'openai' | 'anthropic' | 'google' | 'groq' | 'xai'
   model: string
   hasApiKey: boolean
+  cursorVisible: boolean
+}
+
+export type EditorSkillStatus = {
+  editorId: EditorId
+  packagedVersion: string
+  hasCustomSkill: boolean
+  customSkillCharacters: number
 }
 
 const requestKind = v.picklist([
   'GET_STATE', 'CONNECT', 'DISCONNECT', 'RUN_FIXTURE', 'PLAN_PROMPT', 'APPLY_PLAN', 'DISCARD_PLAN', 'STOP',
-  'GET_SETTINGS', 'SAVE_SETTINGS', 'FORGET_KEY'
+  'GET_SETTINGS', 'SAVE_SETTINGS', 'FORGET_KEY', 'GET_EDITOR_SKILL', 'SAVE_EDITOR_SKILL', 'REMOVE_EDITOR_SKILL'
 ])
 
 export const panelRequestSchema = v.object({
