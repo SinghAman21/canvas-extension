@@ -1,4 +1,5 @@
 import type { EditorId, ObservedContext } from '../contracts'
+import type { PositionedDiagramPlan } from '../diagram-plan'
 import type { CdpInputDriver } from '../input-driver'
 
 export type FixtureReceipt = {
@@ -24,6 +25,7 @@ export interface DrawingAdapter {
   }
   attach(): Promise<ObservedContext>
   runConnectionFixture(signal: AbortSignal): Promise<FixtureReceipt>
+  applyDiagramPlan?(plan: PositionedDiagramPlan, signal: AbortSignal): Promise<FixtureReceipt>
   dispose(): Promise<void>
 }
 

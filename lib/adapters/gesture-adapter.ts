@@ -1,4 +1,5 @@
 import type { EditorId, ObservedContext, Rect } from '../contracts'
+import type { PositionedDiagramPlan } from '../diagram-plan'
 import { CanvasmithError } from '../errors'
 import { center } from '../input-driver'
 import type { AdapterDependencies, DrawingAdapter, FixtureReceipt } from './types'
@@ -45,7 +46,7 @@ export abstract class GestureAdapter implements DrawingAdapter {
     }
   }
 
-  private async createLabeledRect(rect: Rect, label: string, signal: AbortSignal) {
+  protected async createLabeledRect(rect: Rect, label: string, signal: AbortSignal) {
     await this.activateTool('rectangle', signal)
     await this.deps.driver.drag(
       { x: rect.x, y: rect.y },
@@ -57,6 +58,38 @@ export abstract class GestureAdapter implements DrawingAdapter {
     await this.deps.driver.typeText(label, signal, center(rect))
     await this.deps.driver.key('Enter', 'Enter', signal, 2)
     await this.deps.driver.key('Escape', 'Escape', signal)
+  }
+
+  async applyDiagramPlan(plan: PositionedDiagramPlan, signal: AbortSignal): Promise<FixtureReceipt> {
+    this.deps.setStage('drawing', `Creating ${plan.nodes.length} planned diagram nodes`)
+    const before = await this.deps.driver.screenshotFingerprint()
+    for (const node of plan.nodes) {
+      await this.createLabeledRect(node.rect, node.label, signal)
+    }
+
+    const nodes = new Map(plan.nodes.map(node => [node.id, node]))
+    if (plan.edges.length) this.deps.setStage('drawing', `Connecting ${plan.edges.length} planned relationships`)
+    for (const edge of plan.edges) {
+      const from = nodes.get(edge.from)!
+      const to = nodes.get(edge.to)!
+      await this.activateTool('arrow', signal)
+      await this.deps.driver.drag(
+        { x: from.rect.x + from.rect.width, y: from.rect.y + from.rect.height / 2 },
+        { x: to.rect.x, y: to.rect.y + to.rect.height / 2 },
+        signal,
+        edge.label ? `Connect ${edge.label}` : `Connect ${from.label} to ${to.label}`
+      )
+    }
+
+    this.deps.setStage('verifying', 'Checking the visible editor result')
+    const changed = before !== await this.deps.driver.screenshotFingerprint()
+    if (!changed) throw new CanvasmithError('verification_failed', 'The editor did not show a visible change. No semantic diagram claim was made.')
+    return {
+      verified: 'ui-observation',
+      changed,
+      operations: ['createShape', 'setLabel', 'connectShapes'],
+      undo: 'multiple-steps'
+    }
   }
 
   async runConnectionFixture(signal: AbortSignal): Promise<FixtureReceipt> {

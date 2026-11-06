@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
-  ArrowRight, Bot, ChevronDown, CircleStop, MousePointer2, KeyRound,
-  Link2, LoaderCircle, Play, Plug, Settings2, ShieldCheck, Unplug, X
+  Bot, Check, ChevronDown, CircleStop, MousePointer2, KeyRound,
+  Link2, LoaderCircle, Play, Plug, Send, Settings2, ShieldCheck, Trash2, Unplug, X
 } from 'lucide-react'
 import {
   PROTOCOL_VERSION, makeRequest,
@@ -114,7 +114,7 @@ function SettingsPanel({ onClose }: { onClose(): void }) {
       <label>Exact model ID<input value={model} onChange={event => setModel(event.target.value)} placeholder="e.g. gpt-5.1" /></label>
       <label>API key<div className="key-field"><KeyRound size={15} /><input value={apiKey} onChange={event => setApiKey(event.target.value)} type="password" placeholder={settings.hasApiKey ? 'Key saved for this session' : 'Enter API key'} /></div></label>
       <div className="sheet-actions"><button className="button secondary" onClick={forget} disabled={!settings.hasApiKey}>Forget key</button><button className="button primary" onClick={save} disabled={saving || !model.trim()}>{saving ? 'Saving…' : 'Save session'}</button></div>
-      <div className="notice"><ShieldCheck size={16} /><span>Provider calls and capability tests are not connected in this driver spike.</span></div>
+      <div className="notice"><ShieldCheck size={16} /><span>Prompts are sent directly to the selected provider only when you press Send. Credentials remain in session storage.</span></div>
     </div>
   )
 }
@@ -143,9 +143,9 @@ export function App() {
 
   const editorName = useMemo(() => status.editorId ? ({ excalidraw: 'Excalidraw', tldraw: 'tldraw', drawio: 'draw.io' })[status.editorId] : 'No editor', [status.editorId])
 
-  async function action(kind: 'ATTACH' | 'DETACH' | 'RUN_FIXTURE' | 'STOP') {
+  async function action(kind: 'CONNECT' | 'DISCONNECT' | 'RUN_FIXTURE' | 'PLAN_PROMPT' | 'APPLY_PLAN' | 'DISCARD_PLAN' | 'STOP', payload?: unknown) {
     setBusy(true); setError(undefined)
-    try { await request(kind) }
+    try { await request(kind, payload) }
     catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)) }
     finally { setBusy(false) }
   }
@@ -160,25 +160,33 @@ export function App() {
 
       <section className="connection-card">
         <div className="connection-main">
-          <span className={`connection-icon ${status.attached ? 'connected' : ''}`}>{status.attached ? <Link2 size={16} /> : <Unplug size={16} />}</span>
-          <div className="connection-copy"><strong>{editorName}</strong><span title={status.title}>{status.attached ? status.title : 'Attach the current supported tab'}</span></div>
-          <span className={`connection-pill ${status.attached ? 'connected' : ''}`}>{status.attached ? 'Attached' : 'Offline'}</span>
+          <span className={`connection-icon ${status.connected ? 'connected' : ''}`}>{status.connected ? <Link2 size={16} /> : <Unplug size={16} />}</span>
+          <div className="connection-copy"><strong>{editorName}</strong><span title={status.title}>{status.connected ? status.title : 'Connect the current supported tab'}</span></div>
+          <span className={`connection-pill ${status.connected ? 'connected' : ''}`}>{status.debuggerAttached ? 'Testing' : status.connected ? 'Connected' : 'Offline'}</span>
         </div>
         <div className="capabilities"><span>Browser input</span><i>·</i><span>{status.supportedActions.length ? `${status.supportedActions.length} actions` : 'Capabilities pending'}</span></div>
-        <button className={`button ${status.attached ? 'secondary' : 'primary'} wide`} disabled={busy || isRunning} onClick={() => action(status.attached ? 'DETACH' : 'ATTACH')}>
-          {status.attached ? <><Unplug size={16} />Detach</> : <><Plug size={16} />Attach current tab</>}
+        <button className={`button ${status.connected ? 'secondary' : 'primary'} wide`} disabled={busy || isRunning} onClick={() => action(status.connected ? 'DISCONNECT' : 'CONNECT')}>
+          {status.connected ? <><Unplug size={16} />Disconnect</> : <><Plug size={16} />Connect current tab</>}
         </button>
       </section>
 
       {error && <div className="error-banner"><span>{error}</span><button onClick={() => setError(undefined)}><X size={14} /></button></div>}
 
       <section className="composer card">
-        <div className="composer-label"><span>Describe a diagram</span><small>Planner is not wired in this spike</small></div>
-        <textarea value={prompt} onChange={event => setPrompt(event.target.value)} placeholder="Create a login flow with MFA…" rows={3} disabled />
-        <div className="plan-preview"><span className="plan-icon"><ArrowRight size={14} /></span><p><strong>Connection fixture</strong><br />Create two labeled rectangles, connect them, move and select the second.</p></div>
-        <div className="run-actions">
-          {isRunning ? <button className="button danger wide" onClick={() => action('STOP')}><CircleStop size={16} />Stop safely</button> : <button className="button primary wide" onClick={() => action('RUN_FIXTURE')} disabled={!status.attached || busy}><Play size={16} />Run real-input fixture</button>}
+        <div className="composer-label"><span>Describe a diagram</span><small>{status.pendingPlan ? 'Review the generated plan before applying it.' : 'Plans are laid out locally and applied only after approval.'}</small></div>
+        <textarea value={prompt} onChange={event => setPrompt(event.target.value)} placeholder="Create a login flow with MFA…" rows={3} disabled={busy || isRunning} />
+        <div className="composer-actions">
+          {isRunning ? (
+            <button className="button danger" onClick={() => action('STOP')}><CircleStop size={16} />Stop safely</button>
+          ) : (
+            <button className="button secondary" onClick={() => action('RUN_FIXTURE')} disabled={!status.connected || busy}><Play size={16} />Test connection</button>
+          )}
+          <button className="button primary" onClick={() => action('PLAN_PROMPT', { prompt })} disabled={!status.connected || !settings.hasApiKey || busy || isRunning || Boolean(status.pendingPlan) || !prompt.trim()} title={settings.hasApiKey ? undefined : 'Save an API key in settings before sending a prompt.'}><Send size={16} />Send</button>
         </div>
+        {status.pendingPlan && <div className="plan-review">
+          <div><span className="eyebrow">Plan ready</span><strong>{status.pendingPlan.title}</strong><p>{status.pendingPlan.nodeCount} nodes · {status.pendingPlan.edgeCount} connectors · deterministic layout</p></div>
+          <div className="plan-actions"><button className="button secondary" onClick={() => action('DISCARD_PLAN')} disabled={busy}><Trash2 size={15} />Discard</button><button className="button primary" onClick={() => action('APPLY_PLAN')} disabled={busy || status.editorId !== 'excalidraw'} title={status.editorId === 'excalidraw' ? undefined : 'Plan application is currently validated only for Excalidraw.'}><Check size={15} />Apply</button></div>
+        </div>}
       </section>
 
       <Progress status={status} />

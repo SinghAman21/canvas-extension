@@ -2,10 +2,11 @@ import { create } from 'zustand'
 import type { ConnectionStatus, ProviderSettings } from '../../lib/contracts'
 
 const initialStatus: ConnectionStatus = {
-  attached: false,
+  connected: false,
+  debuggerAttached: false,
   mode: 'active-site',
   stage: 'idle',
-  detail: 'Open a supported editor and attach the current tab.',
+  detail: 'Open a supported editor and connect the current tab.',
   supportedActions: []
 }
 

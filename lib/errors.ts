@@ -7,6 +7,11 @@ export type CanvasmithErrorCode =
   | 'debugger_detached'
   | 'run_in_progress'
   | 'cancelled'
+  | 'provider_not_configured'
+  | 'provider_request_failed'
+  | 'invalid_plan'
+  | 'unsupported_editor_action'
+  | 'plan_not_found'
 
 export class CanvasmithError extends Error {
   constructor(readonly code: CanvasmithErrorCode, message: string) {

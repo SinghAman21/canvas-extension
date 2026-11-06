@@ -13,7 +13,12 @@ export default defineConfig({
       'https://excalidraw.com/*',
       'https://www.tldraw.com/*',
       'https://tldraw.com/*',
-      'https://app.diagrams.net/*'
+      'https://app.diagrams.net/*',
+      'https://api.openai.com/*',
+      'https://api.anthropic.com/*',
+      'https://generativelanguage.googleapis.com/*',
+      'https://api.groq.com/*',
+      'https://api.x.ai/*'
     ]
   }
 })

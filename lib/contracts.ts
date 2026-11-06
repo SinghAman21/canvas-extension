@@ -1,4 +1,5 @@
 import * as v from 'valibot'
+import type { DiagramPlanSummary } from './diagram-plan'
 
 export const PROTOCOL_VERSION = 1 as const
 
@@ -16,7 +17,8 @@ export type RunStage =
   | 'error'
 
 export type ConnectionStatus = {
-  attached: boolean
+  connected: boolean
+  debuggerAttached: boolean
   tabId?: number
   title?: string
   url?: string
@@ -27,6 +29,7 @@ export type ConnectionStatus = {
   runId?: string
   supportedActions: readonly string[]
   error?: string
+  pendingPlan?: DiagramPlanSummary
 }
 
 export type ProviderSettings = {
@@ -36,7 +39,7 @@ export type ProviderSettings = {
 }
 
 const requestKind = v.picklist([
-  'GET_STATE', 'ATTACH', 'DETACH', 'RUN_FIXTURE', 'STOP',
+  'GET_STATE', 'CONNECT', 'DISCONNECT', 'RUN_FIXTURE', 'PLAN_PROMPT', 'APPLY_PLAN', 'DISCARD_PLAN', 'STOP',
   'GET_SETTINGS', 'SAVE_SETTINGS', 'FORGET_KEY'
 ])
 

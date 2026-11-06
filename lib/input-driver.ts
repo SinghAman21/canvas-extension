@@ -25,7 +25,7 @@ export class CdpInputDriver {
 
   async attach() {
     if (this.attached) return
-    await chrome.debugger.attach({ tabId: this.tabId }, '0.1')
+    await chrome.debugger.attach({ tabId: this.tabId }, '1.3')
     this.attached = true
   }
 
