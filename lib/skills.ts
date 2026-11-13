@@ -29,3 +29,10 @@ export function buildPlannerInstruction(editorId: EditorId, customSkill?: string
     custom ? `# User-imported ${editorId} skill\n\n${custom}` : ''
   ].filter(Boolean).join('\n\n')
 }
+
+export function packagedInstructionLayers(editorId?: EditorId) {
+  return [baseSkill, ...(editorId ? [getPackagedSkill(editorId)] : [])].map(text => ({
+    title: (text.split('\n')[0] ?? 'Packaged skill').replace(/^#\s*/, ''),
+    content: text.trim()
+  }))
+}

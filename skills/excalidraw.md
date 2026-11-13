@@ -1,3 +1,5 @@
 # Excalidraw authoring skill
 
 Plan for Excalidraw's native rectangle, arrow, text-editing, and selection gestures. Prefer rectangles for states and process steps. Use a directed arrow only when the relationship has direction. For architecture diagrams, model the normal data flow from clients and ingress on the left to processing and external delivery on the right; use side dependencies such as storage, preferences, retries, and dead-letter queues only when they materially affect the request. Keep labels concise so they fit within a single shape. Avoid self-references, overlapping concepts, unsupported shape types, and more than twelve nodes. The executor draws nodes first, then arrows, so every edge must point to a declared node.
+
+Favor one concise primary flow (usually 4–6 nodes), with only requested, necessary branches. Use unique IDs and unique directed edges. Self-edges cannot be rendered. Include retry cycles only when requested; the local router handles return connectors. Keep each label line under 18 characters where possible; use explicit newlines for longer labels. Edge labels are review metadata and are not rendered.

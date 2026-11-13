@@ -1,8 +1,11 @@
+import { observeEditor } from '../lib/editor-connection'
+import { effectiveSettings } from '../lib/provider-defaults'
 import * as v from 'valibot'
 import { defineBackground } from 'wxt/utils/define-background'
 import { createDrawingAdapter } from '../lib/adapters/registry'
 import type { DrawingAdapter } from '../lib/adapters/types'
 import { layoutDiagramPlan, summarizeDiagramPlan, type PositionedDiagramPlan } from '../lib/diagram-plan'
+import { getPackagedSkill } from '../lib/skills'
 import { planDiagram } from '../lib/planner'
 import {
   PROTOCOL_VERSION, panelRequestSchema,
@@ -44,17 +47,11 @@ class ExtensionRuntime {
   }
 
   private async observe(tabId: number): Promise<ObservedContext> {
-    let response: { ok: boolean; value?: ObservedContext; error?: string }
-    try {
-      response = await chrome.tabs.sendMessage(tabId, { target: 'content', kind: 'OBSERVE_CONTEXT' })
-    } catch {
-      throw new CanvasmithError('target_lost', 'Canvasmith could not reach the editor. Reload the editor tab once, then connect again.')
-    }
-    if (!response?.ok || !response.value) throw new CanvasmithError('target_lost', response?.error ?? 'The editor canvas is not ready.')
-    return response.value
+    return observeEditor(tabId)
   }
 
   async connect() {
+    this.discardPlan()
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
     if (!tab?.id || !isSupportedUrl(tab.url)) {
       throw new CanvasmithError('unsupported_page', 'Open excalidraw.com, tldraw.com, or app.diagrams.net in the active tab.')
@@ -118,12 +115,12 @@ class ExtensionRuntime {
       const receipt = await adapter.runConnectionFixture(controller.signal)
       this.publish({
         stage: 'complete',
-        detail: `Applied ${receipt.operations.length} real editor actions. Browser control will now disconnect.`,
+        detail: 'Test actions completed. Inspect the editor: diagram content is not verified.',
         supportedActions: adapter.capabilities.operations
       })
       return receipt
     } catch (error) {
-      const stopped = controller.signal.aborted
+      const stopped = controller.signal.aborted && driver.isAttached
       this.publish({
         stage: stopped ? 'stopped' : 'error',
         detail: stopped ? 'Stopped at an input boundary.' : 'The fixture stopped without claiming completion.',
@@ -148,7 +145,7 @@ class ExtensionRuntime {
     const custom = await this.customSkill(request.editorId)
     return {
       editorId: request.editorId,
-      packagedVersion: '1.0.0',
+      packagedVersion: getPackagedSkill(request.editorId).match(/version:\s*([^\n]+)/i)?.[1] ?? 'bundled',
       hasCustomSkill: Boolean(custom),
       customSkillCharacters: custom?.length ?? 0
     }
@@ -169,20 +166,22 @@ class ExtensionRuntime {
     return this.getEditorSkill({ editorId: request.editorId })
   }
 
+  private planningGeneration = 0
+
   async planPrompt(payload: unknown) {
+    if (this.status.stage === 'planning-layout' || this.abortController) throw new Error('A run is already active.')
+    const generation = ++this.planningGeneration
     if (!this.status.connected || !this.status.tabId) {
       throw new CanvasmithError('not_attached', 'Connect to a supported editor before sending a prompt.')
     }
     const request = v.parse(v.object({ prompt: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(4000)) }), payload)
     const stored = (await chrome.storage.session.get(SETTINGS_KEY))[SETTINGS_KEY] as StoredSettings | undefined
     this.publish({ stage: 'planning-layout', detail: 'Requesting a structured diagram plan from the configured provider.', error: undefined, pendingPlan: undefined })
-    const plan = await planDiagram({
-      provider: stored?.provider ?? 'openai',
-      model: stored?.model ?? '',
-      hasApiKey: Boolean(stored?.apiKey),
-      cursorVisible: stored?.cursorVisible ?? true,
-      apiKey: stored?.apiKey
-    }, request.prompt, this.status.editorId!, await this.customSkill(this.status.editorId!))
+    this.pendingPlan = undefined
+    try {
+    const effective = effectiveSettings(stored)
+    const plan = await planDiagram({ ...effective, hasApiKey: Boolean(effective.apiKey) }, request.prompt, this.status.editorId!, await this.customSkill(this.status.editorId!))
+    if (generation !== this.planningGeneration) return
     const context = await this.observe(this.status.tabId)
     this.pendingPlan = layoutDiagramPlan(plan, context.canvas)
     this.publish({
@@ -191,6 +190,11 @@ class ExtensionRuntime {
       pendingPlan: summarizeDiagramPlan(this.pendingPlan)
     })
     return summarizeDiagramPlan(this.pendingPlan)
+    } catch (error) {
+      if (generation !== this.planningGeneration) return
+      this.publish({ stage: 'error', detail: 'Planning failed. Check provider settings or simplify your prompt, then try again.' })
+      throw error
+    }
   }
 
   discardPlan() {
@@ -210,11 +214,13 @@ class ExtensionRuntime {
 
     const tabId = this.status.tabId
     const plan = this.pendingPlan
+    this.pendingPlan = undefined
+    this.publish({ pendingPlan: undefined })
     const { cursorVisible } = await this.getSettings()
     const controller = new AbortController()
     const driver = new CdpInputDriver(tabId, async event => {
       if (cursorVisible) await chrome.tabs.sendMessage(tabId, { target: 'content', kind: 'CURSOR_EVENT', payload: event }).catch(() => {})
-    }, true)
+    })
     this.abortController = controller
     const runId = crypto.randomUUID()
     this.publish({ runId, stage: 'drawing', detail: 'Temporarily enabling browser control to apply the approved plan quickly.', error: undefined })
@@ -234,16 +240,16 @@ class ExtensionRuntime {
       const receipt = await adapter.applyDiagramPlan(plan, controller.signal)
       this.pendingPlan = undefined
       this.publish({
-        stage: 'complete',
-        detail: `Applied the approved plan: ${receipt.operations.length} operation types completed. Browser control will now disconnect.`,
+        stage: receipt.verified === 'verified' ? 'complete' : 'partial',
+        detail: receipt.changed ? 'Drawing actions completed; visual changes observed. Partially verified: text entry checked; committed labels and arrow bindings are unverified. Inspect the editor before continuing.' : 'Drawing actions ended without confirmed visual changes. Inspect the editor before retrying.',
         pendingPlan: undefined
       })
       return receipt
     } catch (error) {
-      const stopped = controller.signal.aborted
+      const stopped = controller.signal.aborted && driver.isAttached
       this.publish({
         stage: stopped ? 'stopped' : 'error',
-        detail: stopped ? 'Stopped at an input boundary.' : 'The plan was not applied completely.',
+        detail: stopped ? 'Stopped at an input boundary. Partial output may remain; no rollback was performed.' : 'The plan was not applied completely. Partial output may remain; no rollback was performed.',
         error: error instanceof Error ? error.message : String(error)
       })
       throw error
@@ -255,11 +261,13 @@ class ExtensionRuntime {
   }
 
   stop() {
+    ++this.planningGeneration
     this.abortController?.abort()
     this.publish({ stage: 'stopped', detail: 'Stopping at the next input boundary.' })
   }
 
   async disconnect(detail = 'Disconnected from the editor.') {
+    ++this.planningGeneration
     this.abortController?.abort()
     this.abortController = undefined
     const tabId = this.status.tabId
@@ -276,12 +284,13 @@ class ExtensionRuntime {
   }
 
   onDebuggerDetach(tabId?: number) {
-    if (this.releasingDebugger || !tabId || tabId !== this.status.tabId) return
+    // releaseBrowserControl clears ownership before detaching. Ignore a delayed
+    // onDetach event from that intentional release instead of publishing an error.
+    if (this.releasingDebugger || !this.driver?.isAttached || !tabId || tabId !== this.status.tabId) return
     this.driver?.markDetached()
     this.driver = undefined
     this.adapter = undefined
     this.abortController?.abort()
-    this.abortController = undefined
     if (this.status.connected) {
       this.publish({
         debuggerAttached: false,
@@ -294,12 +303,8 @@ class ExtensionRuntime {
 
   async getSettings(): Promise<ProviderSettings> {
     const stored = (await chrome.storage.session.get(SETTINGS_KEY))[SETTINGS_KEY] as StoredSettings | undefined
-    return {
-      provider: stored?.provider ?? 'openai',
-      model: stored?.model ?? '',
-      hasApiKey: Boolean(stored?.apiKey),
-      cursorVisible: stored?.cursorVisible ?? true
-    }
+    const { apiKey, ...settings } = effectiveSettings(stored)
+    return { ...settings, hasApiKey: Boolean(apiKey) }
   }
 
   async saveSettings(payload: unknown) {
@@ -314,7 +319,7 @@ class ExtensionRuntime {
     await chrome.storage.session.set({
       [SETTINGS_KEY]: {
         provider: next.provider, model: next.model,
-        apiKey: next.apiKey || previous?.apiKey,
+        apiKey: next.apiKey || (previous?.provider === next.provider ? effectiveSettings(previous).apiKey : next.provider === 'groq' ? effectiveSettings().apiKey : undefined),
         cursorVisible: next.cursorVisible
       } satisfies StoredSettings
     })
@@ -323,7 +328,8 @@ class ExtensionRuntime {
 
   async forgetKey() {
     const stored = (await chrome.storage.session.get(SETTINGS_KEY))[SETTINGS_KEY] as StoredSettings | undefined
-    if (stored) await chrome.storage.session.set({ [SETTINGS_KEY]: { provider: stored.provider, model: stored.model, cursorVisible: stored.cursorVisible ?? true } })
+    const settings = effectiveSettings(stored)
+    await chrome.storage.session.set({ [SETTINGS_KEY]: { provider: settings.provider, model: settings.model, cursorVisible: settings.cursorVisible, apiKey: '' } })
     return this.getSettings()
   }
 }
@@ -339,10 +345,21 @@ export default defineBackground(() => {
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     if (runtime.state().tabId === tabId && changeInfo.url) void runtime.disconnect('Navigation invalidated the editor connection.')
   })
+  const panelPorts = new Set<chrome.runtime.Port>()
+  let panelCloseTimer: ReturnType<typeof setTimeout> | undefined
   chrome.runtime.onConnect.addListener(port => {
     if (port.name !== 'canvasmith-panel') return
+    panelPorts.add(port)
+    if (panelCloseTimer) clearTimeout(panelCloseTimer)
+    // Receiving messages keeps the MV3 worker alive; opening a port alone does not.
+    port.onMessage.addListener(() => { /* heartbeat; no document action */ })
     port.onDisconnect.addListener(() => {
-      if (runtime.state().debuggerAttached) runtime.stop()
+      panelPorts.delete(port)
+      if (panelPorts.size) return
+      // Allow React Strict Mode remounts and transient port reconnections.
+      panelCloseTimer = setTimeout(() => {
+        if (!panelPorts.size && runtime.state().debuggerAttached) runtime.stop()
+      }, 2000)
     })
   })
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {

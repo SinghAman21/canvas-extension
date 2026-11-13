@@ -115,3 +115,40 @@ footer { display: flex; justify-content: space-between; gap: 8px; color: #aaa6b1
 .notice svg { color: #6c58ca; flex: 0 0 auto; }
 
 @media (prefers-reduced-motion: reduce) { * { animation-duration: .001ms !important; transition-duration: .001ms !important; } }
+
+/* Readable narrow-panel defaults; secondary help expands on demand. */
+body { min-width: 260px; font-size: 14px; line-height: 1.5; }
+main { max-width: 640px; margin: auto; }
+h2 { font-size: 18px; margin: 0 0 8px; }
+h3 { font-size: 15px; margin-bottom: 8px; }
+p, li { overflow-wrap: anywhere; }
+.brand h1 { font-size: 18px; }
+.brand span, .connection-copy span, footer, .eyebrow, .muted, .notice,
+.inline-error, .detail, .plan-review p, .skill-import small { font-size: 13px; color: #595365; }
+.button, .icon-button, .plan-actions .button { min-height: 44px; font-size: 14px; }
+.button.primary { background: #6045ca; }
+.button:disabled { opacity: 1; background: #e8e5ed; color: #686171; box-shadow: none; }
+.connection-copy strong, .plan-review strong { font-size: 16px; }
+.connection-pill { font-size: 11px; }
+.connection-card, .composer, .progress-card, .instructions { padding: 16px; margin-bottom: 16px; }
+.composer-label { display: block; }
+.composer-label span { display: block; font-size: 17px; }
+.composer-label small { display: block; font-size: 13px; color: #595365; margin: 8px 0; }
+textarea { font-size: 16px; color: #29283a; min-height: 120px; resize: vertical; }
+.composer-actions, .plan-actions { flex-wrap: wrap; }
+.plan-review { padding: 12px; }
+.settings-sheet { position: static; padding: 20px 0; }
+.settings-sheet label, .skill-import, .skill-import input { font-size: 14px; }
+.settings-sheet input, .settings-sheet select { font-size: 16px; min-height: 44px; }
+.settings-sheet .toggle-field input { min-height: 24px; width: 24px; flex-shrink: 0; }
+.error-banner { font-size: 14px; }
+.error-banner button { min-width: 44px; min-height: 44px; }
+summary { cursor: pointer; min-height: 44px; padding: 10px 0; font-weight: 650; }
+:focus-visible { outline: 3px solid #5635bc !important; outline-offset: 3px; }
+textarea, input, select { border-color: #8b8497; }
+.instructions p { margin: 8px 0; }
+@media (max-width: 340px) {
+  .connection-main { flex-wrap: wrap; }
+  .connection-pill { margin-left: 40px; }
+  .sheet-actions { grid-template-columns: 1fr; }
+}

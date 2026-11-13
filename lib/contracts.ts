@@ -12,6 +12,7 @@ export type RunStage =
   | 'drawing'
   | 'verifying'
   | 'complete'
+  | 'partial'
   | 'paused'
   | 'stopped'
   | 'error'

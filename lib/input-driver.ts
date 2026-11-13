@@ -5,11 +5,15 @@ type Point = { x: number; y: number }
 
 const delay = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
   if (signal?.aborted) return reject(new CanvasmithError('cancelled', 'Run stopped.'))
-  const timer = setTimeout(resolve, ms)
-  signal?.addEventListener('abort', () => {
+  const abort = () => {
     clearTimeout(timer)
     reject(new CanvasmithError('cancelled', 'Run stopped.'))
-  }, { once: true })
+  }
+  const timer = setTimeout(() => {
+    signal?.removeEventListener('abort', abort)
+    resolve()
+  }, ms)
+  signal?.addEventListener('abort', abort, { once: true })
 })
 
 export class CdpInputDriver {
@@ -34,6 +38,7 @@ export class CdpInputDriver {
 
   async detach() {
     if (!this.attached) return
+    try { await this.command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...this.cursor, button: 'left', buttons: 0, clickCount: 1 }) } catch { /* best effort */ }
     this.attached = false
     try { await chrome.debugger.detach({ tabId: this.tabId }) } catch { /* already detached */ }
   }
@@ -100,9 +105,17 @@ export class CdpInputDriver {
     await delay(this.fast ? 25 : 120, signal)
   }
 
+  async polyline(points: Point[], signal: AbortSignal, label?: string) {
+    if (points.length < 2) throw new CanvasmithError('invalid_plan', 'Connector has no endpoints.')
+    // Excalidraw's arrow tool accepts click vertices, then Enter commits the line.
+    for (const point of points) await this.click(point, signal, label)
+    await this.key('Enter', 'Enter', signal)
+    await this.key('Escape', 'Escape', signal)
+  }
+
   async key(key: string, code: string, signal: AbortSignal, modifiers = 0) {
     if (signal.aborted) throw new CanvasmithError('cancelled', 'Run stopped.')
-    const windowsVirtualKeyCode = key.length === 1 ? key.toUpperCase().charCodeAt(0) : undefined
+    const windowsVirtualKeyCode = key.length === 1 ? key.toUpperCase().charCodeAt(0) : ({ Enter: 13, Escape: 27, Tab: 9, Backspace: 8 } as Record<string, number>)[key]
     await this.command('Input.dispatchKeyEvent', {
       type: 'keyDown', key, code, modifiers, windowsVirtualKeyCode
     })
@@ -117,6 +130,18 @@ export class CdpInputDriver {
     await this.onCursor({ type: 'typing', ...point, label: text })
     await this.command('Input.insertText', { text })
     await delay(this.fast ? 25 : 100, signal)
+  }
+
+  async checkLabelEditor(signal: AbortSignal, expected?: string) {
+    for (let attempt = 0; attempt < 15; attempt++) {
+      if (signal.aborted) throw new CanvasmithError('cancelled', 'Run stopped; partial drawing may remain.')
+      const result = await chrome.tabs.sendMessage(this.tabId, { target: 'content', kind: 'CHECK_LABEL', expected })
+      if (result?.ok) return
+      await delay(100, signal)
+    }
+    throw new CanvasmithError('verification_failed', expected === undefined
+      ? 'The shape text editor did not open. Stopped before typing; partial shapes may remain.'
+      : 'The text editor did not contain the intended label. Stopped; partial output may remain.')
   }
 
   async screenshotFingerprint() {

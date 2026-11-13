@@ -3,3 +3,5 @@ node_modules/
 .wxt/
 *.zip
 *.log
+
+.env.local

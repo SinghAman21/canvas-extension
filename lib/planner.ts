@@ -5,7 +5,7 @@ import { buildPlannerInstruction } from './skills'
 
 type ProviderCredentials = ProviderSettings & { apiKey?: string }
 
-const planSchemaInstruction = `Return one concise JSON object only, with no Markdown or explanation. The JSON schema is: {"title":"string","nodes":[{"id":"stable-id","label":"short visible label","shape":"rectangle"}],"edges":[{"from":"node-id","to":"node-id","label":"optional short label"}]}. Use 1 to 12 nodes and at most 24 edges. IDs must start with a letter and contain only letters, digits, hyphens, or underscores. Do not emit coordinates: Canvasmith applies deterministic layout locally.`
+const planSchemaInstruction = `Return one concise JSON object only, with no Markdown or explanation. The JSON schema is: {"title":"string","nodes":[{"id":"stable-id","label":"short visible label","shape":"rectangle"}],"edges":[{"from":"node-id","to":"node-id","label":"optional short label"}]}. Use 1 to 12 nodes and at most 24 edges. IDs must start with a letter and contain only letters, digits, hyphens, or underscores. Require unique IDs, valid endpoints, no duplicate edges, no self-edges, and only necessary cycles. Favor 4–6 concise nodes with only necessary branches. Edge labels are not rendered. Do not emit coordinates: Canvasmith applies deterministic layout locally.`
 
 function extractJson(text: string) {
   const trimmed = text.trim()
@@ -23,7 +23,7 @@ async function readError(response: Response) {
 async function requestJson(url: string, init: RequestInit) {
   let response: Response
   try {
-    response = await fetch(url, init)
+    response = await fetch(url, { ...init, signal: AbortSignal.timeout(60000) })
   } catch {
     throw new CanvasmithError('provider_request_failed', 'Canvasmith could not reach the configured AI provider.')
   }

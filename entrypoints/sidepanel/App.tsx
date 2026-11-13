@@ -1,3 +1,4 @@
+import { maintainPanelConnection } from '../../lib/panel-connection'
 import { useEffect, useMemo, useState } from 'react'
 import {
   Bot, Check, ChevronDown, CircleStop, MousePointer2, KeyRound,
@@ -8,6 +9,7 @@ import {
   type BackgroundEvent, type ConnectionStatus, type EditorId, type EditorSkillStatus, type ProviderSettings,
   type RunStage, type RuntimeResponse
 } from '../../lib/contracts'
+import { packagedInstructionLayers } from '../../lib/skills'
 import { usePanelStore } from './store'
 
 const stages: Array<{ id: RunStage; label: string }> = [
@@ -31,54 +33,24 @@ function stageIndex(stage: RunStage) {
 }
 
 function Progress({ status }: { status: ConnectionStatus }) {
-  const index = stageIndex(status.stage)
-  const running = activeStages.includes(status.stage)
-  return (
-    <section className="card progress-card">
-      <div className="section-title-row">
-        <span className="eyebrow">Run progress</span>
-        <span className={`run-state ${status.stage}`}>{status.stage.replace('-', ' ')}</span>
-      </div>
-      <div className="timeline">
-        {stages.map((stage, itemIndex) => {
-          const active = stage.id === status.stage
-          const done = index > itemIndex || status.stage === 'complete'
-          return (
-            <div className={`timeline-item ${active ? 'active' : ''} ${done ? 'done' : ''}`} key={stage.id}>
-              <span className="timeline-dot">
-                {active && running ? <LoaderCircle size={13} /> : done ? '✓' : ''}
-              </span>
-              <span>{stage.label}</span>
-            </div>
-          )
-        })}
-      </div>
-      <p className="detail">{status.detail}</p>
-      {status.error && <p className="inline-error">{status.error}</p>}
-    </section>
-  )
+  if (['idle', 'paused'].includes(status.stage)) return null
+  return <section className="card progress-card" role="status" aria-live="polite">
+    <h2>{status.stage === 'complete' ? 'Actions completed · inspect editor' : status.stage === 'stopped' ? 'Cancelled · inspect for partial changes' : status.stage.replaceAll('-', ' ')}</h2>
+    <p>{status.detail}</p>{status.error && <p>{status.error}</p>}
+  </section>
 }
 
 function SkillChips({ editorId }: Pick<ConnectionStatus, 'editorId'>) {
-  const [open, setOpen] = useState<string>()
-  const skills = [
-    { id: 'active-site', name: 'Active-site authoring', version: '0.1.0', reason: 'Restricts execution to verified browser gestures and visible editor controls.' },
-    { id: 'editor', name: editorId ? `${editorId} guide` : 'Editor guide', version: '0.1.0', reason: editorId ? `Provides ${editorId}-specific shortcuts and capability limits.` : 'Loaded after the editor is detected.' }
-  ]
-  return (
-    <section className="skill-section">
-      <div className="section-title-row"><span className="eyebrow">Loaded instructions</span><span className="count">{skills.length}</span></div>
-      <div className="skills">
-        {skills.map(skill => (
-          <button className={`skill-chip ${open === skill.id ? 'open' : ''}`} key={skill.id} onClick={() => setOpen(open === skill.id ? undefined : skill.id)}>
-            <span className="skill-icon"><Bot size={14} /></span>
-            <span className="skill-copy"><strong>{skill.name}</strong><small>v{skill.version}</small>{open === skill.id && <em>{skill.reason}</em>}</span>
-            <ChevronDown size={14} />
-          </button>
-        ))}
-      </div>
-    </section>
-  )
+  const [skill, setSkill] = useState<EditorSkillStatus>()
+  useEffect(() => {
+    if (editorId) void request<EditorSkillStatus>('GET_EDITOR_SKILL', { editorId }).then(setSkill).catch(() => setSkill(undefined))
+  }, [editorId])
+  return <details className="card instructions"><summary>Planner instructions</summary>
+    {packagedInstructionLayers(editorId).map(layer => <details key={layer.title}><summary>{layer.title} · packaged</summary><p>{layer.content}</p></details>)}
+    <p>{editorId ? `Packaged ${editorId} skill: editor shortcuts and limitations.` : 'Connect to select the packaged editor skill.'}</p>
+    <p>{skill?.hasCustomSkill ? `Custom ${editorId} skill active · ${skill.customSkillCharacters} characters. Remove it in Settings.` : 'No custom skill confirmed.'}</p>
+    <p>The planner also receives the structured plan schema. Prompt and imported text go to your selected provider.</p>
+  </details>
 }
 
 function SettingsPanel({ editorId, onClose }: { editorId?: EditorId; onClose(): void }) {
@@ -101,7 +73,7 @@ function SettingsPanel({ editorId, onClose }: { editorId?: EditorId; onClose(): 
     setSaving(true); setError(undefined)
     try {
       const value = await request<ProviderSettings>('SAVE_SETTINGS', { provider, model, apiKey, cursorVisible })
-      setSettings(value); setApiKey('')
+      setSettings(value); setApiKey(''); onClose()
     } catch (error) { setError(error instanceof Error ? error.message : String(error)) }
     finally { setSaving(false) }
   }
@@ -133,16 +105,16 @@ function SettingsPanel({ editorId, onClose }: { editorId?: EditorId; onClose(): 
   return (
     <div className="settings-sheet">
       <div className="sheet-head"><div><span className="eyebrow">Configuration</span><h2>Model provider</h2></div><button className="icon-button" onClick={onClose} aria-label="Close settings"><X size={18} /></button></div>
-      <p className="muted">Credentials stay in extension session storage and disappear when the browser session ends.</p>
-      <label>Provider<select value={provider} onChange={event => setProvider(event.target.value as ProviderSettings['provider'])}>
+      <p className="muted">Saved credentials stay in session storage. Local development builds may include a configured development key.</p>
+      <label>Provider<select value={provider} onChange={event => { const next = event.target.value as ProviderSettings['provider']; setProvider(next); setModel(next === 'groq' ? 'openai/gpt-oss-120b' : ''); setApiKey('') }}>
         <option value="openai">OpenAI</option><option value="anthropic">Anthropic</option><option value="google">Google</option><option value="groq">Groq</option><option value="xai">xAI</option>
       </select></label>
-      <label>Exact model ID<input value={model} onChange={event => setModel(event.target.value)} placeholder="e.g. gpt-5.1" /></label>
+      <label>Exact model ID<input value={model} onChange={event => setModel(event.target.value)} placeholder="e.g. openai/gpt-oss-120b" /></label>
       <label>API key<div className="key-field"><KeyRound size={15} /><input value={apiKey} onChange={event => setApiKey(event.target.value)} type="password" placeholder={settings.hasApiKey ? 'Key saved for this session' : 'Enter API key'} /></div></label>
       <label className="toggle-field"><input type="checkbox" checked={cursorVisible} onChange={event => setCursorVisible(event.target.checked)} />Show Canvasmith cursor while testing or applying</label>
-      <div className="skill-import"><span>Editor skill{editorId ? ` · ${editorId}` : ''}</span>{editorId ? <><input type="file" accept=".md,.txt,text/markdown,text/plain" disabled={saving} onChange={event => void importSkill(event.target.files?.[0])} /><small>{skill?.hasCustomSkill ? `Custom skill loaded (${skill.customSkillCharacters} characters). It is sent only for ${editorId} plans.` : `Packaged ${editorId} skill v${skill?.packagedVersion ?? '1.0.0'} is active.`}</small>{skill?.hasCustomSkill && <button className="button secondary" onClick={() => void removeSkill()} disabled={saving}>Remove custom skill</button>}</> : <small>Connect an editor to import a scoped custom skill.</small>}</div>
-      <div className="sheet-actions"><button className="button secondary" onClick={forget} disabled={!settings.hasApiKey}>Forget key</button><button className="button primary" onClick={save} disabled={saving || !model.trim()}>{saving ? 'Saving…' : 'Save session'}</button></div>
-      <div className="notice"><ShieldCheck size={16} /><span>Prompts are sent directly to the selected provider only when you press Send. Credentials remain in session storage.</span></div>
+      <div className="skill-import"><span>Editor skill{editorId ? ` · ${editorId}` : ''}</span>{editorId ? <><input aria-label="Import custom editor skill" type="file" accept=".md,.txt,text/markdown,text/plain" disabled={saving} onChange={event => void importSkill(event.target.files?.[0])} /><small>{skill?.hasCustomSkill ? `Custom skill loaded (${skill.customSkillCharacters} characters). It is sent only for ${editorId} plans.` : `Packaged ${editorId} skill is included in planning.`}</small>{skill?.hasCustomSkill && <button className="button secondary" onClick={() => void removeSkill()} disabled={saving}>Remove custom skill</button>}</> : <small>Connect an editor to import a scoped custom skill.</small>}</div>
+      <div className="sheet-actions"><button className="button secondary" onClick={() => void forget().catch(reason => setError(String(reason)))} disabled={!settings.hasApiKey}>Forget key</button><button className="button primary" onClick={save} disabled={saving || !model.trim()}>{saving ? 'Saving…' : 'Save session'}</button></div>
+      <div className="notice"><ShieldCheck size={16} /><span>Your prompt and imported skill text are sent to the selected provider when you create a plan. Saved credentials remain in session storage; development keys are included in the local build.</span></div>
     </div>
   )
 }
@@ -158,61 +130,74 @@ export function App() {
   const isRunning = activeStages.includes(status.stage)
 
   useEffect(() => {
-    const port = chrome.runtime.connect({ name: 'canvasmith-panel' })
     const listener = (event: BackgroundEvent) => {
       if (event?.protocolVersion === PROTOCOL_VERSION && event.target === 'panel' && event.kind === 'STATE_CHANGED') setStatus(event.payload)
     }
     chrome.runtime.onMessage.addListener(listener)
-    void Promise.all([request<ConnectionStatus>('GET_STATE'), request<ProviderSettings>('GET_SETTINGS')])
-      .then(([nextStatus, nextSettings]) => { setStatus(nextStatus); setSettings(nextSettings) })
-      .catch(reason => setError(reason instanceof Error ? reason.message : String(reason)))
-    return () => { chrome.runtime.onMessage.removeListener(listener); port.disconnect() }
+    const closeConnection = maintainPanelConnection({
+      open: () => chrome.runtime.connect({ name: 'canvasmith-panel' }),
+      sync: async () => {
+        const [nextStatus, nextSettings] = await Promise.all([request<ConnectionStatus>('GET_STATE'), request<ProviderSettings>('GET_SETTINGS')])
+        setStatus(nextStatus); setSettings(nextSettings)
+      },
+      onError: reason => setError(reason instanceof Error ? reason.message : String(reason))
+    })
+    return () => { chrome.runtime.onMessage.removeListener(listener); closeConnection() }
   }, [setError, setSettings, setStatus])
 
   const editorName = useMemo(() => status.editorId ? ({ excalidraw: 'Excalidraw', tldraw: 'tldraw', drawio: 'draw.io' })[status.editorId] : 'No editor', [status.editorId])
 
   async function action(kind: 'CONNECT' | 'DISCONNECT' | 'RUN_FIXTURE' | 'PLAN_PROMPT' | 'APPLY_PLAN' | 'DISCARD_PLAN' | 'STOP', payload?: unknown) {
+    if (kind !== 'STOP' && usePanelStore.getState().busy) return
     setBusy(true); setError(undefined)
     try { await request(kind, payload) }
     catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)) }
     finally { setBusy(false) }
   }
 
+  if (showSettings) return <main><SettingsPanel editorId={status.editorId} onClose={() => setShowSettings(false)} />{error && <p role="alert">{error}</p>}</main>
   return (
     <main>
       <header className="app-header">
         <div className="brand-mark"><MousePointer2 size={19} strokeWidth={2.5} /></div>
-        <div className="brand"><h1>Canvasmith</h1><span>active-site preview</span></div>
-        <button className="icon-button" onClick={() => setShowSettings(true)} aria-label="Open settings"><Settings2 size={18} /></button>
+        <div className="brand"><h1>Canvasmith</h1><span>Plan • review • apply</span></div>
+        <button className="button secondary" disabled={busy || isRunning} onClick={() => setShowSettings(true)} aria-label="Open settings"><Settings2 size={18} />Settings</button>
       </header>
 
       <section className="connection-card">
         <div className="connection-main">
           <span className={`connection-icon ${status.connected ? 'connected' : ''}`}>{status.connected ? <Link2 size={16} /> : <Unplug size={16} />}</span>
           <div className="connection-copy"><strong>{editorName}</strong><span title={status.title}>{status.connected ? status.title : 'Connect the current supported tab'}</span></div>
-          <span className={`connection-pill ${status.connected ? 'connected' : ''}`}>{status.debuggerAttached ? 'Testing' : status.connected ? 'Connected' : 'Offline'}</span>
+          <span className={`connection-pill ${status.connected ? 'connected' : ''}`}>{status.debuggerAttached ? 'Browser control active' : status.connected ? 'Connected' : 'Offline'}</span>
         </div>
-        <div className="capabilities"><span>Browser input</span><i>·</i><span>{status.supportedActions.length ? `${status.supportedActions.length} actions` : 'Capabilities pending'}</span></div>
+        <p>{status.connected ? 'Apply is available only in Excalidraw.' : 'Open Excalidraw, tldraw, or draw.io, then connect. Connecting does not change your document.'}</p>
         <button className={`button ${status.connected ? 'secondary' : 'primary'} wide`} disabled={busy || isRunning} onClick={() => action(status.connected ? 'DISCONNECT' : 'CONNECT')}>
           {status.connected ? <><Unplug size={16} />Disconnect</> : <><Plug size={16} />Connect current tab</>}
         </button>
       </section>
 
-      {error && <div className="error-banner"><span>{error}</span><button onClick={() => setError(undefined)}><X size={14} /></button></div>}
+      {error && <div className="error-banner" role="alert"><span>{error}</span><button aria-label="Dismiss error" onClick={() => setError(undefined)}><X size={14} /></button></div>}
 
+      {status.connected && (!settings.hasApiKey || !settings.model) && <section className="card instructions"><h2>Configure your provider</h2><p>Add an exact model ID and a session API key to create a plan.</p><button className="button primary" onClick={() => setShowSettings(true)}>Configure provider</button></section>}
       <section className="composer card">
         <div className="composer-label"><span>Describe a diagram</span><small>{status.pendingPlan ? 'Review the generated plan before applying it.' : 'Plans are laid out locally and applied only after approval.'}</small></div>
-        <textarea value={prompt} onChange={event => setPrompt(event.target.value)} placeholder="Create a login flow with MFA…" rows={3} disabled={busy || isRunning} />
+        <textarea aria-label="Describe a diagram" maxLength={4000} value={prompt} onChange={event => setPrompt(event.target.value)} placeholder="Create a login flow with MFA…" rows={3} disabled={busy || isRunning} />
         <div className="composer-actions">
           {isRunning ? (
             <button className="button danger" onClick={() => action('STOP')}><CircleStop size={16} />Stop safely</button>
           ) : (
-            <button className="button secondary" onClick={() => action('RUN_FIXTURE')} disabled={!status.connected || busy}><Play size={16} />Test connection</button>
+            <span />
           )}
-          <button className="button primary" onClick={() => action('PLAN_PROMPT', { prompt })} disabled={!status.connected || !settings.hasApiKey || busy || isRunning || Boolean(status.pendingPlan) || !prompt.trim()} title={settings.hasApiKey ? undefined : 'Save an API key in settings before sending a prompt.'}><Send size={16} />Send</button>
+          <button className="button primary" onClick={() => action('PLAN_PROMPT', { prompt })} disabled={!status.connected || !settings.hasApiKey || !settings.model || busy || isRunning || Boolean(status.pendingPlan) || !prompt.trim()} title={settings.hasApiKey ? undefined : 'Save an API key in settings before sending a prompt.'}><Send size={16} />Create plan</button>
         </div>
+        <p className="muted">{!status.connected ? 'Connect an editor first.' : !settings.hasApiKey || !settings.model ? 'Complete provider settings first.' : status.pendingPlan ? 'Apply or discard this plan before creating another.' : 'Describe your diagram, then create a plan. Nothing is drawn until you approve Apply.'}</p>
         {status.pendingPlan && <div className="plan-review">
           <div><span className="eyebrow">Plan ready</span><strong>{status.pendingPlan.title}</strong><p>{status.pendingPlan.nodeCount} nodes · {status.pendingPlan.edgeCount} connectors · deterministic layout</p></div>
+          <h3>Nodes in plan order</h3><ol>{status.pendingPlan.nodes.map(node => <li key={node.id}>{node.label} <small>({node.id})</small></li>)}</ol>
+          <p className="muted">Gesture fallback: edge labels and rounded corners are not drawn. Text entry is checked; final labels and arrow bindings require visual inspection. Use an empty canvas at default zoom.</p><h3>Directed relationships</h3><ul>{status.pendingPlan.edges.map((edge, i) => <li key={i}>{status.pendingPlan!.nodes.find(n => n.id === edge.from)?.label} → {status.pendingPlan!.nodes.find(n => n.id === edge.to)?.label}{edge.label ? ` · ${edge.label}` : ''}</li>)}</ul>
+          {!status.pendingPlan.edges.length && <p>No relationships.</p>}
+          <p>Structure validated. Automatic layout can exceed the visible canvas; cycles and crossing connectors may need adjustment. Content is not verified.</p>
+          <p>{status.editorId === 'excalidraw' ? 'Apply changes the open Excalidraw document. Inspect labels and connections afterward.' : 'Planning only: applying to this editor is not supported.'}</p>
           <div className="plan-actions"><button className="button secondary" onClick={() => action('DISCARD_PLAN')} disabled={busy}><Trash2 size={15} />Discard</button><button className="button primary" onClick={() => action('APPLY_PLAN')} disabled={busy || status.editorId !== 'excalidraw'} title={status.editorId === 'excalidraw' ? undefined : 'Plan application is currently validated only for Excalidraw.'}><Check size={15} />Apply</button></div>
         </div>}
       </section>
@@ -220,8 +205,8 @@ export function App() {
       <Progress status={status} />
       <SkillChips editorId={status.editorId} />
 
-      <footer><span>{settings.hasApiKey ? `${settings.provider} · ${settings.model}` : 'No model configured'}</span><span>MV3 · session {status.runId?.slice(0, 6) ?? 'idle'}</span></footer>
-      {showSettings && <SettingsPanel editorId={status.editorId} onClose={() => setShowSettings(false)} />}
+      {status.connected && <details className="instructions"><summary>Connection diagnostic</summary><p>This optional test draws two rectangles and an arrow and moves shapes in your live document.</p><button className="button secondary" disabled={busy || isRunning || Boolean(status.pendingPlan)} onClick={() => action('RUN_FIXTURE')}>Draw test in editor</button></details>}
+      <footer>{settings.hasApiKey ? `${settings.provider} · ${settings.model}` : 'No model configured'}</footer>
     </main>
   )
 }

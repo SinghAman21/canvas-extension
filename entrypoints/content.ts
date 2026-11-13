@@ -4,6 +4,7 @@ import { identifyEditor } from '../lib/sites'
 
 type ContentMessage =
   | { target: 'content'; kind: 'OBSERVE_CONTEXT' }
+  | { target: 'content'; kind: 'CHECK_LABEL'; expected?: string }
   | { target: 'content'; kind: 'CURSOR_EVENT'; payload: CursorEvent }
   | { target: 'content'; kind: 'OVERLAY_CLEAR' }
 
@@ -56,7 +57,8 @@ function observe(): ObservedContext {
   if (!editorId) throw new Error('This page is not a supported editor.')
   const canvas = findCanvas(editorId)
   if (!canvas) throw new Error('The editor canvas is not ready. Wait for it to load and retry.')
-  const rect = rectOf(canvas)
+  const bounds = rectOf(canvas)
+  const rect = { x: Math.max(0, bounds.x), y: Math.max(0, bounds.y), width: Math.min(innerWidth, bounds.x + bounds.width) - Math.max(0, bounds.x), height: Math.min(innerHeight, bounds.y + bounds.height) - Math.max(0, bounds.y) }
   const contextToken = [
     editorId, location.origin, location.pathname, performance.timeOrigin,
     Math.round(rect.x), Math.round(rect.y), Math.round(rect.width), Math.round(rect.height)
@@ -127,9 +129,17 @@ export default defineContentScript({
   ],
   runAt: 'document_idle',
   main(ctx) {
+    document.querySelectorAll('canvasmith-overlay').forEach(element => element.remove())
     const overlay = createOverlay()
-    chrome.runtime.onMessage.addListener((message: ContentMessage, _sender, sendResponse) => {
+    const listener = (message: ContentMessage, _sender: chrome.runtime.MessageSender, sendResponse: (response: unknown) => void) => {
+      if (ctx.isInvalid) return
       if (!message || message.target !== 'content') return
+      if (message.kind === 'CHECK_LABEL') {
+        const active = document.activeElement
+        const editing = active instanceof HTMLTextAreaElement && Boolean(active.closest('.excalidraw')) && active.getBoundingClientRect().width > 0
+        sendResponse({ ok: editing && (message.expected === undefined || (active as HTMLTextAreaElement).value === message.expected) })
+        return
+      }
       if (message.kind === 'OBSERVE_CONTEXT') {
         try { sendResponse({ ok: true, value: observe() }) }
         catch (error) { sendResponse({ ok: false, error: error instanceof Error ? error.message : String(error) }) }
@@ -137,7 +147,11 @@ export default defineContentScript({
       }
       if (message.kind === 'CURSOR_EVENT') overlay.event(message.payload)
       if (message.kind === 'OVERLAY_CLEAR') overlay.clear()
+    }
+    chrome.runtime.onMessage.addListener(listener)
+    ctx.onInvalidated(() => {
+      try { chrome.runtime.onMessage.removeListener(listener) } catch { /* extension context may already be gone */ }
+      overlay.remove()
     })
-    ctx.onInvalidated(() => overlay.remove())
   }
 })

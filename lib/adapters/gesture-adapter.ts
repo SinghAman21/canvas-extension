@@ -1,5 +1,5 @@
 import type { EditorId, ObservedContext, Rect } from '../contracts'
-import type { PositionedDiagramPlan } from '../diagram-plan'
+import { layoutDiagramPlan, type PositionedDiagramPlan } from '../diagram-plan'
 import { CanvasmithError } from '../errors'
 import { center } from '../input-driver'
 import type { AdapterDependencies, DrawingAdapter, FixtureReceipt } from './types'
@@ -54,15 +54,22 @@ export abstract class GestureAdapter implements DrawingAdapter {
       signal,
       `Create ${label}`
     )
-    // Excalidraw and tldraw enter shape-label editing from a selected shape with Enter.
-    // A double click was less reliable because it can be interpreted as a canvas gesture.
-    await this.deps.driver.click(center(rect), signal, `Select ${label}`)
+    // Transparent shape interiors are not selection hit targets in Excalidraw.
+    // Select the right border, not the empty center (which deselects the new shape).
+    await this.activateTool('selection', signal)
+    await this.deps.driver.click({ x: rect.x + rect.width, y: rect.y + rect.height / 2 }, signal, `Select border of ${label}`)
     await this.deps.driver.key('Enter', 'Enter', signal)
+    if (this.id === 'excalidraw') await this.deps.driver.checkLabelEditor(signal)
     await this.deps.driver.typeText(label, signal, center(rect))
+    if (this.id === 'excalidraw') await this.deps.driver.checkLabelEditor(signal, label)
     await this.deps.driver.key('Escape', 'Escape', signal)
   }
 
   async applyDiagramPlan(plan: PositionedDiagramPlan, signal: AbortSignal): Promise<FixtureReceipt> {
+    const context = await this.deps.observe()
+    if (JSON.stringify(context.canvas) !== JSON.stringify(plan.canvas)) throw new CanvasmithError('stale_context', 'Canvas bounds changed after review. Generate and review a new plan.')
+    plan = layoutDiagramPlan(plan, context.canvas)
+    await this.deps.driver.key('Escape', 'Escape', signal)
     this.deps.setStage('drawing', `Creating ${plan.nodes.length} planned diagram nodes`)
     const before = await this.deps.driver.screenshotFingerprint()
     for (const node of plan.nodes) {
@@ -71,13 +78,12 @@ export abstract class GestureAdapter implements DrawingAdapter {
 
     const nodes = new Map(plan.nodes.map(node => [node.id, node]))
     if (plan.edges.length) this.deps.setStage('drawing', `Connecting ${plan.edges.length} planned relationships`)
-    for (const edge of plan.edges) {
+    for (const [index, edge] of plan.edges.entries()) {
       const from = nodes.get(edge.from)!
       const to = nodes.get(edge.to)!
       await this.activateTool('arrow', signal)
-      await this.deps.driver.drag(
-        { x: from.rect.x + from.rect.width, y: from.rect.y + from.rect.height / 2 },
-        { x: to.rect.x, y: to.rect.y + to.rect.height / 2 },
+      await this.deps.driver.polyline(
+        plan.routes[index]!.points,
         signal,
         edge.label ? `Connect ${edge.label}` : `Connect ${from.label} to ${to.label}`
       )
@@ -87,7 +93,8 @@ export abstract class GestureAdapter implements DrawingAdapter {
     const changed = before !== await this.deps.driver.screenshotFingerprint()
     if (!changed) throw new CanvasmithError('verification_failed', 'The editor did not show a visible change. No semantic diagram claim was made.')
     return {
-      verified: 'ui-observation',
+      verified: 'partial',
+      limitations: ['Text editor values checked; committed canvas labels and arrow bindings are unverified.', 'Edge labels and rounded shapes are not rendered.'],
       changed,
       operations: ['createShape', 'setLabel', 'connectShapes'],
       undo: 'multiple-steps'

@@ -3,7 +3,8 @@ import type { PositionedDiagramPlan } from '../diagram-plan'
 import type { CdpInputDriver } from '../input-driver'
 
 export type FixtureReceipt = {
-  verified: 'ui-observation'
+  verified: 'ui-observation' | 'partial' | 'verified'
+  limitations?: string[]
   changed: boolean
   operations: readonly string[]
   undo: 'multiple-steps'
