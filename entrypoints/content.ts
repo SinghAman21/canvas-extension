@@ -1,3 +1,4 @@
+import { readEditorZoom, normalizeEditorZoom, measureEditorLabels, configureEditorStyle, finishEditorStyle, checkEditorLabel } from '../lib/excalidraw-ui'
 import { defineContentScript } from 'wxt/utils/define-content-script'
 import type { CursorEvent, EditorId, ObservedContext, Rect } from '../lib/contracts'
 import { identifyEditor } from '../lib/sites'
@@ -5,6 +6,9 @@ import { identifyEditor } from '../lib/sites'
 type ContentMessage =
   | { target: 'content'; kind: 'OBSERVE_CONTEXT' }
   | { target: 'content'; kind: 'CHECK_LABEL'; expected?: string }
+  | { target: 'content'; kind: 'PREPARE_LAYOUT'; nodes: Array<{id: string; label: string}> }
+  | { target: 'content'; kind: 'CONFIGURE_STYLE'; tool: 'rectangle' | 'text' | 'arrow' }
+  | { target: 'content'; kind: 'FINISH_STYLE' }
   | { target: 'content'; kind: 'CURSOR_EVENT'; payload: CursorEvent }
   | { target: 'content'; kind: 'OVERLAY_CLEAR' }
 
@@ -61,7 +65,7 @@ function observe(): ObservedContext {
   const rect = { x: Math.max(0, bounds.x), y: Math.max(0, bounds.y), width: Math.min(innerWidth, bounds.x + bounds.width) - Math.max(0, bounds.x), height: Math.min(innerHeight, bounds.y + bounds.height) - Math.max(0, bounds.y) }
   const contextToken = [
     editorId, location.origin, location.pathname, performance.timeOrigin,
-    Math.round(rect.x), Math.round(rect.y), Math.round(rect.width), Math.round(rect.height)
+    // Viewport bounds are checked separately; browser banners can resize them.
   ].join(':')
   return {
     editorId,
@@ -70,6 +74,7 @@ function observe(): ObservedContext {
     canvas: rect,
     viewport: { width: innerWidth, height: innerHeight, devicePixelRatio },
     controls: findControls(),
+    zoom: editorId === 'excalidraw' ? readEditorZoom() : null,
     contextToken
   }
 }
@@ -135,10 +140,22 @@ export default defineContentScript({
       if (ctx.isInvalid) return
       if (!message || message.target !== 'content') return
       if (message.kind === 'CHECK_LABEL') {
-        const active = document.activeElement
-        const editing = active instanceof HTMLTextAreaElement && Boolean(active.closest('.excalidraw')) && active.getBoundingClientRect().width > 0
-        sendResponse({ ok: editing && (message.expected === undefined || (active as HTMLTextAreaElement).value === message.expected) })
+        sendResponse({ ok: checkEditorLabel(message.expected) })
         return
+      }
+      if (message.kind === 'PREPARE_LAYOUT' || message.kind === 'CONFIGURE_STYLE' || message.kind === 'FINISH_STYLE') {
+        const run = async () => {
+          if (identifyEditor(location.href) !== 'excalidraw') throw new Error('This action is Excalidraw-only.')
+          if (message.kind === 'PREPARE_LAYOUT') {
+            await normalizeEditorZoom()
+            const measurements = await measureEditorLabels(message.nodes)
+            return { measurements, context: observe() }
+          }
+          if (message.kind === 'CONFIGURE_STYLE') return configureEditorStyle(message.tool)
+          finishEditorStyle()
+        }
+        void run().then(value => sendResponse({ ok: true, value })).catch(error => sendResponse({ ok: false, error: error instanceof Error ? error.message : String(error) }))
+        return true
       }
       if (message.kind === 'OBSERVE_CONTEXT') {
         try { sendResponse({ ok: true, value: observe() }) }

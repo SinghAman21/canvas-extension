@@ -82,6 +82,7 @@ export type ObservedContext = {
   canvas: Rect
   viewport: { width: number; height: number; devicePixelRatio: number }
   controls: Array<{ name: string; rect: Rect }>
+  zoom?: number | null
   contextToken: string
 }
 

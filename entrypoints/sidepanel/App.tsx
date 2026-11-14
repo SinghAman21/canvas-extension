@@ -180,7 +180,7 @@ export function App() {
 
       {status.connected && (!settings.hasApiKey || !settings.model) && <section className="card instructions"><h2>Configure your provider</h2><p>Add an exact model ID and a session API key to create a plan.</p><button className="button primary" onClick={() => setShowSettings(true)}>Configure provider</button></section>}
       <section className="composer card">
-        <div className="composer-label"><span>Describe a diagram</span><small>{status.pendingPlan ? 'Review the generated plan before applying it.' : 'Plans are laid out locally and applied only after approval.'}</small></div>
+        <div className="composer-label"><span>Describe a diagram</span><small>{status.pendingPlan ? 'Review the generated plan before applying it.' : 'Planning sets Excalidraw to 100% zoom for readable text. Apply remains separate.'}</small></div>
         <textarea aria-label="Describe a diagram" maxLength={4000} value={prompt} onChange={event => setPrompt(event.target.value)} placeholder="Create a login flow with MFA…" rows={3} disabled={busy || isRunning} />
         <div className="composer-actions">
           {isRunning ? (
@@ -194,9 +194,9 @@ export function App() {
         {status.pendingPlan && <div className="plan-review">
           <div><span className="eyebrow">Plan ready</span><strong>{status.pendingPlan.title}</strong><p>{status.pendingPlan.nodeCount} nodes · {status.pendingPlan.edgeCount} connectors · deterministic layout</p></div>
           <h3>Nodes in plan order</h3><ol>{status.pendingPlan.nodes.map(node => <li key={node.id}>{node.label} <small>({node.id})</small></li>)}</ol>
-          <p className="muted">Gesture fallback: edge labels and rounded corners are not drawn. Text entry is checked; final labels and arrow bindings require visual inspection. Use an empty canvas at default zoom.</p><h3>Directed relationships</h3><ul>{status.pendingPlan.edges.map((edge, i) => <li key={i}>{status.pendingPlan!.nodes.find(n => n.id === edge.from)?.label} → {status.pendingPlan!.nodes.find(n => n.id === edge.to)?.label}{edge.label ? ` · ${edge.label}` : ''}</li>)}</ul>
+          <p className="muted">Gesture fallback: edge labels are not drawn; nodes use the rounded rectangle preset. Text entry is checked; final labels and arrow bindings require visual inspection. Planning sets the view to 100%. Apply uses 20px hand-drawn text and updates drawing tool defaults. Existing elements keep their styles.</p><h3>Directed relationships</h3><ul>{status.pendingPlan.edges.map((edge, i) => <li key={i}>{status.pendingPlan!.nodes.find(n => n.id === edge.from)?.label} → {status.pendingPlan!.nodes.find(n => n.id === edge.to)?.label}{edge.label ? ` · ${edge.label}` : ''}</li>)}</ul>
           {!status.pendingPlan.edges.length && <p>No relationships.</p>}
-          <p>Structure validated. Automatic layout can exceed the visible canvas; cycles and crossing connectors may need adjustment. Content is not verified.</p>
+          <p>Structure and viewport fit checked. Keep the editor zoom and canvas size unchanged after review. Final content still requires verification.</p>
           <p>{status.editorId === 'excalidraw' ? 'Apply changes the open Excalidraw document. Inspect labels and connections afterward.' : 'Planning only: applying to this editor is not supported.'}</p>
           <div className="plan-actions"><button className="button secondary" onClick={() => action('DISCARD_PLAN')} disabled={busy}><Trash2 size={15} />Discard</button><button className="button primary" onClick={() => action('APPLY_PLAN')} disabled={busy || status.editorId !== 'excalidraw'} title={status.editorId === 'excalidraw' ? undefined : 'Plan application is currently validated only for Excalidraw.'}><Check size={15} />Apply</button></div>
         </div>}

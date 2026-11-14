@@ -6,6 +6,8 @@ Canvasmith is a Chrome Manifest V3 extension for planning diagrams against a dra
 
 ## What you can do today
 
+For the planned readability and design improvements, see the [diagram quality implementation guide](docs/diagram-quality-implementation-guide.md). It explains each improvement with simple examples, implementation steps, and acceptance checks.
+
 - **Connect without debugger mode:** detect the active supported editor and read the visible canvas bounds and controls through a content script. This does not attach Chrome's debugger.
 - **Test connection:** run a fixed gesture fixture that attempts to draw two labeled rectangles, an arrow, and a selection/move. **This modifies the open document.** Chrome shows its debugger banner only during the run; Canvasmith detaches afterward.
 - **Send a prompt:** request a structured diagram plan from a configured OpenAI, Anthropic, Google, Groq, or xAI account using your own model ID and API key. The response is validated before use.
@@ -165,8 +167,8 @@ No React internals, undocumented page script, or guessed global API is used.
 Native import and compatibility with the current hosted build remain unverified.
 
 Layout uses Kahn dependency layers and four alternating barycenter ordering sweeps
-(a bounded Sugiyama-style heuristic). Labels receive conservative space at an assumed
-20px font; explicit line breaks are supported. No scale-down is used. Bounds are
+(a bounded Sugiyama-style heuristic). Excalidraw labels are measured in the loaded 20px Excalifont
+font at the normalized 100% view; explicit line breaks are supported. No scale-down is used. Bounds are
 clipped to the viewport and reserve space for the left style panel, top toolbar,
 and footer. Each connector uses a rectilinear visibility grid and Dijkstra search
 with bend and crossing penalties. Node interiors are hard obstacles; arrow crossings
@@ -175,10 +177,11 @@ edges for cycle ranking; these edges are retained and routed as return connector
 Arrows are authored with the native multi-point click gesture, committed with Enter.
 Native endpoint bindings are still not read back by the runtime.
 
-Use an **empty disposable document, default zoom, and default 20px text style**.
-Existing diagram objects, open menus, style overrides, and editor snapping are not modeled.
+Use an **empty disposable document** or an empty area. Planning normalizes the view
+to 100%, and Apply configures and checks a 20px hand-drawn preset. Existing elements
+are not restyled, but existing objects and editor snapping are not modeled as layout obstacles.
 Canvas bounds are rechecked before applying; resize requires generating a new plan.
-Edge-label text and rounded corners are review metadata only. Each label must open
+Edge-label text remains review-only metadata. All nodes use the rounded rectangle preset. Each label must open
 an active Excalidraw textarea and match the inserted value before the next node.
 This verifies input, not the committed rendered text. Screenshot changes are diagnostic
 only. Partial output may remain on failure, Stop, or debugger detachment; there is no rollback.
@@ -211,8 +214,8 @@ cancellation, and detachment errors. It does **not** prove hosted-editor compati
 ### Adaptive layout and local Groq development defaults
 
 Layout now tries horizontal and vertical dependency layers, then folded alternating
-rows using the available viewport height. It wraps labels at word boundaries to a
-22-character target without shrinking text. Every candidate still undergoes obstacle
+rows using the available viewport height. It wraps labels at word boundaries using
+measured glyph widths and a 288px text-width target without shrinking text. Every candidate still undergoes obstacle
 and crossing checks; a long primary flow no longer fails just because a single row
 would be too wide. Extremely dense graphs and long unbroken tokens may still fail.
 
@@ -285,3 +288,91 @@ prove every provider graph, runtime connection lifecycle, or current user docume
 The extension still reports partial verification because it does not perform that
 clipboard readback automatically. Existing content, user style overrides, and edge
 label text remain outside the verified path.
+
+
+### Readable output: implementation guide items 1–3
+
+**Create plan changes the Excalidraw view to 100% zoom before calculating layout.**
+This is a view change only: planning still creates no document elements. The public
+zoom menu is read and its Reset zoom command is used; an unknown/missing control
+produces a clear failure rather than assuming a usable zoom. Apply rejects a changed
+zoom, canvas size, document context, or preset revision after review.
+
+Apply deselects existing elements before setting drawing defaults through visible
+editor controls. The preset uses Excalifont at 20px, centered labels, 2-unit solid
+strokes, roughness 1, rounded transparent rectangles, 100% opacity, and sharp
+multi-point arrows with no start arrowhead and an arrow at the destination.
+The stroke color is the editor's ordinary `#1e1e1e` neutral color. **Tool defaults
+are updated and are not restored automatically.** Existing elements retain their
+styles. Missing or unconfirmed required controls stop application; this path is
+currently tested against the hosted English-language editor UI.
+
+Fonts are loaded before measuring each label with the page's canvas text metrics.
+Each node gets its own width and height with 16px horizontal / 12px vertical padding,
+minimum 96 × 60px, and word wrapping at 288px text width. Long unbroken identifiers
+are preserved and can require wider nodes; unreadable overflow is rejected. Original
+labels remain separate from display line breaks. All layout candidates and routing
+use the individual measured rectangles rather than a global maximum node size.
+
+Development-only browser tests:
+
+```sh
+# Install Playwright's Chromium once, or use an installed Chrome as below.
+npx playwright install chromium
+npm run test:e2e
+# Alternative used in this environment:
+CHROME_PATH=/usr/bin/google-chrome npm run test:e2e
+```
+
+`e2e/harness.ts` exercises the production UI controller, layout, adapter and CDP
+input driver against https://excalidraw.com. A test-only bridge supplies the Chrome
+extension transport; it does not load the extension or call the provider. The tests
+check 14%, 50%, and 100% starting zoom, inherited code font/small size/bold strokes,
+20% opacity and alternate arrows, original element preservation, measured sizing,
+multiline/CJK labels, changed/unknown zoom and unavailable style controls. Standard
+editor clipboard JSON is read back in tests to inspect text, sizes and styles.
+Screenshots/traces live under gitignored `test-results/`. Playwright and esbuild
+are development dependencies; neither is part of the shipped browser control flow.
+Runtime receipts remain partially verified: native binding readback is still absent.
+
+### Native side-panel live verification
+
+The compact Excalidraw style UI is supported: Canvasmith opens the public color,
+font, alignment, stroke and arrow popovers and reads back the selected controls.
+Chrome's debugger banner changes the content height after attachment, so Apply
+waits for the viewport to settle. A small height reduction is allowed only when
+all approved node rectangles and connector vertices remain inside the visible
+canvas. The approved geometry is not moved or scaled. Width changes and clipping
+still invalidate approval. The view is checked again before each node and arrow,
+and completion clears the final selection handles.
+
+Run the opt-in **real extension + real provider** check with:
+
+```sh
+npm run build
+npm run test:live
+```
+
+This requires Playwright Chromium installed, a graphical desktop, and a built-in
+local development credential or another configuration available in the isolated
+profile. **It sends a real provider request and can incur usage charges.** It loads
+the unpacked build into a temporary Chromium profile, enables Developer mode,
+reloads through `chrome://extensions`, opens Excalidraw and the native side panel,
+then types a prompt, creates/reviews a plan and clicks Apply. It reads native
+clipboard elements to check every committed label and the exact node identities
+of both arrow bindings. It does not replace the document with a generated fixture
+or mock the provider/background transport. An optional `CANVASMITH_PROMPT`
+environment variable changes the test prompt.
+
+Artifacts are written to `test-results/live-extension/`: diagram/review/result
+screenshots, native scene JSON and a small verification summary. The test profile
+is removed afterward. General browser tests may clear `test-results/`, so save
+artifacts separately if needed. Runtime application still reports partial
+verification; the stronger clipboard readback is performed by this opt-in test.
+
+On 14 November 2026 the full live path passed against hosted Excalidraw using
+Chromium 158.0.8127.18 and Groq `openai/gpt-oss-120b`: **six 20px labels and six
+arrows with exact expected endpoint bindings**, at a 1030 × 824 content viewport.
+The output screenshot was visually inspected for readable labels, complete bounds
+and connector placement. Earlier iterations exposed and fixed compact-control
+failures and debugger-banner resizing that the isolated transport harness missed.

@@ -1,3 +1,4 @@
+import { DIAGRAM_STYLE, measureLabel, type LabelMeasurement } from './diagram-style'
 import { routeConnector, type ConnectorRoute } from './diagram-routing'
 import * as v from 'valibot'
 import type { Rect } from './contracts'
@@ -24,8 +25,8 @@ const planSchema = v.object({
 export type DiagramNode = v.InferOutput<typeof nodeSchema>
 export type DiagramEdge = v.InferOutput<typeof edgeSchema>
 export type DiagramPlan = v.InferOutput<typeof planSchema>
-export type PositionedDiagramNode = DiagramNode & { rect: Rect }
-export type PositionedDiagramPlan = Omit<DiagramPlan, 'nodes'> & { nodes: PositionedDiagramNode[]; canvas: Rect; routes: ConnectorRoute[] }
+export type PositionedDiagramNode = DiagramNode & { rect: Rect; displayLabel: string; textMeasurement: LabelMeasurement }
+export type PositionedDiagramPlan = Omit<DiagramPlan, 'nodes'> & { nodes: PositionedDiagramNode[]; canvas: Rect; routes: ConnectorRoute[]; renderContext?: { zoom: number; contextToken: string; styleVersion: string } }
 
 export type DiagramPlanSummary = {
   title: string
@@ -71,28 +72,22 @@ export function summarizeDiagramPlan(plan: DiagramPlan): DiagramPlanSummary {
   }
 }
 
-export function layoutDiagramPlan(plan: DiagramPlan, canvas: Rect): PositionedDiagramPlan {
+export function layoutDiagramPlan(plan: DiagramPlan, canvas: Rect, options: { measurements?: Record<string, LabelMeasurement>; context?: { zoom?: number | null; contextToken: string } } = {}): PositionedDiagramPlan {
   plan = parseDiagramPlan(plan)
   if (![canvas.x, canvas.y, canvas.width, canvas.height].every(Number.isFinite) || canvas.width <= 0 || canvas.height <= 0) throw new CanvasmithError('invalid_plan', 'Canvas bounds are invalid. Reconnect.')
   // Excalidraw opens its style panel as soon as a drawing tool is activated.
   // Reserve its left-hand footprint; it intercepts gestures even over the canvas.
   const observedCanvas = { ...canvas }
   canvas = { ...canvas, x: canvas.x + 180, width: canvas.width - 180 }
-  // Wrap at word boundaries without changing label content. Long unbroken tokens
-  // retain their width rather than silently clipping or dropping characters.
-  plan = { ...plan, nodes: plan.nodes.map(node => ({ ...node, label: node.label.split('\n').flatMap(line => {
-    const lines: string[] = []
-    for (const word of line.split(/ +/)) {
-      const last = lines.length - 1
-      if (last >= 0 && [...lines[last]!, ...word].length + 1 <= 22) lines[last] += ` ${word}`
-      else lines.push(word)
-    }
-    return lines
-  }).join('\n') })) }
-  // Conservative readable text budget: 20px editor font, 13px per character,
-  // explicit lines only. Never shrink text or depend on editor auto-wrapping.
-  const nodeWidth = Math.max(160, ...plan.nodes.map(n => Math.max(...n.label.split('\n').map(l => [...l].length)) * 13 + 40))
-  const nodeHeight = Math.max(80, ...plan.nodes.map(n => n.label.split('\n').length * 28 + 32))
+  if (options.context && options.context.zoom !== 1) throw new CanvasmithError('invalid_plan', 'Confirm 100% editor zoom before laying out the diagram.')
+  const measurements = new Map(plan.nodes.map(node => {
+    // Offline callers/tests may use conservative metrics; the extension always
+    // supplies measurements from the editor's loaded font via PREPARE_LAYOUT.
+    if (options.measurements && !options.measurements[node.id]) throw new CanvasmithError('invalid_plan', `Missing font measurement for ${node.id}. Create a fresh plan.`)
+    const measured = options.measurements?.[node.id] ?? measureLabel(node.label, text => [...text].length * 11.6)
+    if (measured.originalText !== node.label || ![measured.width, measured.height, measured.textWidth, measured.textHeight].every(v => Number.isFinite(v) && v >= 0)) throw new CanvasmithError('invalid_plan', 'Label measurements are stale or invalid. Create a fresh plan.')
+    return [node.id, measured] as const
+  }))
   const horizontalGap = 80
   const verticalGap = 64
   const nodeOrder = new Map(plan.nodes.map((node, index) => [node.id, index]))
@@ -160,47 +155,52 @@ export function layoutDiagramPlan(plan: DiagramPlan, canvas: Rect): PositionedDi
     }
   }
 
-  const maxRows = Math.max(...[...columns.values()].map(column => column.length))
   const candidates: Array<Map<string, Rect>> = []
-  // Try both dependency-layer orientations before folding a long primary flow.
-  for (const vertical of [false, true]) {
-    const width = vertical ? maxRows * nodeWidth + (maxRows-1)*horizontalGap : orderedLayers.length*nodeWidth+(orderedLayers.length-1)*horizontalGap
-    const height = vertical ? orderedLayers.length*nodeHeight+(orderedLayers.length-1)*verticalGap : maxRows*nodeHeight+(maxRows-1)*verticalGap
-    if (width > canvas.width-120 || height > canvas.height-180) continue
+  // Each layer has its own major-axis size; every node retains its own rectangle.
+  const placement = (groups: DiagramNode[][], vertical: boolean) => {
+    const major = groups.map(group => Math.max(...group.map(n => vertical ? measurements.get(n.id)!.height : measurements.get(n.id)!.width)))
+    const minor = groups.map(group => group.reduce((sum,n) => sum + (vertical ? measurements.get(n.id)!.width : measurements.get(n.id)!.height),0) + (group.length-1)*(vertical ? horizontalGap : verticalGap))
+    const totalMajor = major.reduce((a,b) => a+b,0) + (groups.length-1)*(vertical ? verticalGap : horizontalGap)
+    const totalMinor = Math.max(...minor)
+    const width = vertical ? totalMinor : totalMajor, height = vertical ? totalMajor : totalMinor
+    if (width > canvas.width-120 || height > canvas.height-180) return
     const rects = new Map<string, Rect>()
-    orderedLayers.forEach((layer, i) => {
-      const column = columns.get(layer)!
-      column.forEach((node,j) => rects.set(node.id, {
-        x: canvas.x+(canvas.width-width)/2 + (vertical ? j*(nodeWidth+horizontalGap)+(maxRows-column.length)*(nodeWidth+horizontalGap)/2 : i*(nodeWidth+horizontalGap)),
-        y: canvas.y+(canvas.height-height)/2 + (vertical ? i*(nodeHeight+verticalGap) : j*(nodeHeight+verticalGap)+(maxRows-column.length)*(nodeHeight+verticalGap)/2),
-        width:nodeWidth, height:nodeHeight
-      }))
+    let majorOffset = 0
+    groups.forEach((group,i) => {
+      let minorOffset = (totalMinor-minor[i]!)/2
+      group.forEach(node => {
+        const m = measurements.get(node.id)!
+        rects.set(node.id, {
+          x: canvas.x+(canvas.width-width)/2 + (vertical ? minorOffset : majorOffset+(major[i]!-m.width)/2),
+          y: canvas.y+(canvas.height-height)/2 + (vertical ? majorOffset+(major[i]!-m.height)/2 : minorOffset),
+          width:m.width,height:m.height
+        })
+        minorOffset += (vertical ? m.width : m.height) + (vertical ? horizontalGap : verticalGap)
+      })
+      majorOffset += major[i]! + (vertical ? verticalGap : horizontalGap)
     })
     candidates.push(rects)
   }
-  // Boustrophedon rows use viewport height for long flows without shrinking text.
-  const ordered = orderedLayers.flatMap(layer => columns.get(layer)!)
-  for (let cols = Math.min(ordered.length, Math.floor((canvas.width-120+horizontalGap)/(nodeWidth+horizontalGap))); cols >= 1; cols--) {
-    const rows = Math.ceil(ordered.length/cols)
-    const width = cols*nodeWidth+(cols-1)*horizontalGap
-    const height = rows*nodeHeight+(rows-1)*verticalGap
-    if (height > canvas.height-180) continue
-    const rects = new Map<string, Rect>()
-    ordered.forEach((node,i) => {
-      const row = Math.floor(i/cols), column = row%2 ? cols-1-i%cols : i%cols
-      rects.set(node.id,{x:canvas.x+(canvas.width-width)/2+column*(nodeWidth+horizontalGap), y:canvas.y+(canvas.height-height)/2+row*(nodeHeight+verticalGap), width:nodeWidth,height:nodeHeight})
-    })
-    candidates.push(rects)
+  const groups = orderedLayers.map(layer => columns.get(layer)!)
+  placement(groups,false); placement(groups,true)
+  const ordered = groups.flat()
+  for (let cols = ordered.length; cols >= 1; cols--) {
+    const rows: DiagramNode[][] = []
+    for (let i=0;i<ordered.length;i+=cols) {
+      const row = ordered.slice(i,i+cols)
+      rows.push(rows.length%2 ? row.reverse() : row)
+    }
+    placement(rows,true)
   }
   for (const rects of candidates) {
-    const nodes = plan.nodes.map(node => ({...node,rect:rects.get(node.id)!}))
+    const nodes = plan.nodes.map(node => ({...node,rect:rects.get(node.id)!,displayLabel:measurements.get(node.id)!.displayText,textMeasurement:measurements.get(node.id)!}))
     const routes: ConnectorRoute[] = []
     for (const edge of plan.edges) {
       const route = routeConnector(rects.get(edge.from)!,rects.get(edge.to)!,[...rects.values()],canvas,routes)
       if (!route) break
       routes.push(route)
     }
-    if (routes.length === plan.edges.length) return {...plan,nodes,canvas:observedCanvas,routes}
+    if (routes.length === plan.edges.length) return {...plan,nodes,canvas:observedCanvas,routes,renderContext:options.context ? {zoom:options.context.zoom!,contextToken:options.context.contextToken,styleVersion:DIAGRAM_STYLE.version} : undefined}
   }
   throw new CanvasmithError('invalid_plan', candidates.length
     ? 'The nodes fit, but there is not enough space between them to route a connector. Try a larger canvas or fewer nodes.'

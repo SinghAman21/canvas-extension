@@ -1,5 +1,6 @@
+import { approvedGeometryFits } from '../application-viewport'
 import type { EditorId, ObservedContext, Rect } from '../contracts'
-import { layoutDiagramPlan, type PositionedDiagramPlan } from '../diagram-plan'
+import { type PositionedDiagramPlan } from '../diagram-plan'
 import { CanvasmithError } from '../errors'
 import { center } from '../input-driver'
 import type { AdapterDependencies, DrawingAdapter, FixtureReceipt } from './types'
@@ -65,20 +66,29 @@ export abstract class GestureAdapter implements DrawingAdapter {
     await this.deps.driver.key('Escape', 'Escape', signal)
   }
 
+  private async checkApplicationView(plan: PositionedDiagramPlan, signal: AbortSignal) {
+    if(signal.aborted)throw new CanvasmithError('cancelled','Run stopped; partial output may remain.')
+    const context = await this.deps.observe()
+    if (!approvedGeometryFits(plan,context) || (plan.renderContext && (context.zoom !== plan.renderContext.zoom || context.contextToken !== plan.renderContext.contextToken))) {
+      throw new CanvasmithError('stale_context','The editor view changed during drawing. Stopped; partial output may remain. Create a new plan for the current view.')
+    }
+  }
+
   async applyDiagramPlan(plan: PositionedDiagramPlan, signal: AbortSignal): Promise<FixtureReceipt> {
     const context = await this.deps.observe()
     if (JSON.stringify(context.canvas) !== JSON.stringify(plan.canvas)) throw new CanvasmithError('stale_context', 'Canvas bounds changed after review. Generate and review a new plan.')
-    plan = layoutDiagramPlan(plan, context.canvas)
     await this.deps.driver.key('Escape', 'Escape', signal)
     this.deps.setStage('drawing', `Creating ${plan.nodes.length} planned diagram nodes`)
     const before = await this.deps.driver.screenshotFingerprint()
     for (const node of plan.nodes) {
-      await this.createLabeledRect(node.rect, node.label, signal)
+      await this.checkApplicationView(plan,signal)
+      await this.createLabeledRect(node.rect, node.displayLabel, signal)
     }
 
     const nodes = new Map(plan.nodes.map(node => [node.id, node]))
     if (plan.edges.length) this.deps.setStage('drawing', `Connecting ${plan.edges.length} planned relationships`)
     for (const [index, edge] of plan.edges.entries()) {
+      await this.checkApplicationView(plan,signal)
       const from = nodes.get(edge.from)!
       const to = nodes.get(edge.to)!
       await this.activateTool('arrow', signal)
@@ -89,12 +99,14 @@ export abstract class GestureAdapter implements DrawingAdapter {
       )
     }
 
+    await this.deps.driver.key('Escape', 'Escape', signal)
+    await this.deps.driver.key('Escape', 'Escape', signal)
     this.deps.setStage('verifying', 'Checking the visible editor result')
     const changed = before !== await this.deps.driver.screenshotFingerprint()
     if (!changed) throw new CanvasmithError('verification_failed', 'The editor did not show a visible change. No semantic diagram claim was made.')
     return {
       verified: 'partial',
-      limitations: ['Text editor values checked; committed canvas labels and arrow bindings are unverified.', 'Edge labels and rounded shapes are not rendered.'],
+      limitations: ['Text editor values checked; committed canvas labels and arrow bindings are unverified.', 'Edge labels are not rendered. Excalidraw uses the rounded rectangle preset for nodes.'],
       changed,
       operations: ['createShape', 'setLabel', 'connectShapes'],
       undo: 'multiple-steps'

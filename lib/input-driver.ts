@@ -1,4 +1,5 @@
-import type { CursorEvent, Rect } from './contracts'
+import type { LabelMeasurement } from './diagram-style'
+import type { CursorEvent, Rect, ObservedContext } from './contracts'
 import { CanvasmithError } from './errors'
 
 type Point = { x: number; y: number }
@@ -115,7 +116,7 @@ export class CdpInputDriver {
 
   async key(key: string, code: string, signal: AbortSignal, modifiers = 0) {
     if (signal.aborted) throw new CanvasmithError('cancelled', 'Run stopped.')
-    const windowsVirtualKeyCode = key.length === 1 ? key.toUpperCase().charCodeAt(0) : ({ Enter: 13, Escape: 27, Tab: 9, Backspace: 8 } as Record<string, number>)[key]
+    const windowsVirtualKeyCode = key.length === 1 ? key.toUpperCase().charCodeAt(0) : ({ Enter: 13, Escape: 27, Tab: 9, Backspace: 8, End: 35 } as Record<string, number>)[key]
     await this.command('Input.dispatchKeyEvent', {
       type: 'keyDown', key, code, modifiers, windowsVirtualKeyCode
     })
@@ -130,6 +131,27 @@ export class CdpInputDriver {
     await this.onCursor({ type: 'typing', ...point, label: text })
     await this.command('Input.insertText', { text })
     await delay(this.fast ? 25 : 100, signal)
+  }
+
+  async prepareLayout(nodes: Array<{ id: string; label: string }>, signal: AbortSignal) {
+    if (signal.aborted) throw new CanvasmithError('cancelled', 'Run stopped.')
+    const result = await chrome.tabs.sendMessage(this.tabId, { target: 'content', kind: 'PREPARE_LAYOUT', nodes }, { frameId: 0 }) as {ok: boolean; value?: {context: ObservedContext; measurements: Record<string, LabelMeasurement>}; error?: string}
+    if (signal.aborted) throw new CanvasmithError('cancelled', 'Run stopped.')
+    if (!result.ok || !result.value) throw new CanvasmithError('verification_failed', result.error ?? 'Could not prepare editor zoom and fonts.')
+    return result.value
+  }
+
+  async configureStyle(tool: 'rectangle' | 'text' | 'arrow', signal: AbortSignal) {
+    if (signal.aborted) throw new CanvasmithError('cancelled', 'Run stopped.')
+    const response = await chrome.tabs.sendMessage(this.tabId, { target: 'content', kind: 'CONFIGURE_STYLE', tool }, { frameId: 0 })
+    if (!response?.ok) throw new CanvasmithError('verification_failed', response?.error ?? 'Could not configure editor style.')
+    if (response.value.opacity !== 100) {
+      await this.click(response.value.opacityPoint, signal)
+      await this.key('End', 'End', signal)
+    }
+    if (signal.aborted) throw new CanvasmithError('cancelled', 'Run stopped.')
+    const confirmed = await chrome.tabs.sendMessage(this.tabId, { target: 'content', kind: 'FINISH_STYLE' }, { frameId: 0 })
+    if (!confirmed?.ok) throw new CanvasmithError('verification_failed', confirmed?.error ?? 'Editor style was not confirmed.')
   }
 
   async checkLabelEditor(signal: AbortSignal, expected?: string) {

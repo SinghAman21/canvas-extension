@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { parseDiagramPlan, layoutDiagramPlan, routeBetween, segmentHitsRect, segmentsCross } from '../lib/diagram-plan'
+import { parseDiagramPlan, layoutDiagramPlan as layout, routeBetween, segmentHitsRect, segmentsCross } from '../lib/diagram-plan'
 import { createExcalidrawAdapter } from '../lib/adapters/excalidraw'
 import type { AdapterDependencies } from '../lib/adapters/types'
+const layoutDiagramPlan: typeof layout = (plan, canvas, options) => layout(plan, canvas, options ?? {context:{zoom:1,contextToken:'test'}})
 const canvas = { x: 0, y: 0, width: 1600, height: 1000 }
 const nodes = ['a','b','c','d','e','f'].map(id => ({ id, label: id.toUpperCase() }))
 const plan = (edges: Array<{from: string; to: string}>, ns = nodes) => parseDiagramPlan({ nodes: ns, edges })
@@ -46,9 +47,9 @@ test('crossings, overlapping segments and obstacles detected', () => {
   for (const [i,r] of result.routes.entries()) for (const n of result.nodes) if (![result.edges[i]!.from,result.edges[i]!.to].includes(n.id)) r.points.slice(1).forEach((point,j)=>assert.equal(segmentHitsRect(r.points[j]!,point,n.rect),false))
 })
 function adapter(fail = false) {
-  const driver = { key:async()=>{}, drag:async()=>{},polyline:async()=>{}, click:async()=>{}, typeText:async()=>{}, checkLabelEditor:async()=>{if(fail) throw new Error('label missing')}, screenshotFingerprint:async()=>String(++count) }
+  const driver = { key:async()=>{}, drag:async()=>{},polyline:async()=>{}, click:async()=>{}, typeText:async()=>{}, configureStyle:async()=>{},checkLabelEditor:async()=>{if(fail) throw new Error('label missing')}, screenshotFingerprint:async()=>String(++count) }
   let count = 0
-  return createExcalidrawAdapter({driver,observe:async()=>({editorId:'excalidraw',canvas}),setStage:()=>{}} as unknown as AdapterDependencies)
+  return createExcalidrawAdapter({driver,observe:async()=>({editorId:'excalidraw',canvas,zoom:1,contextToken:'test'}),setStage:()=>{}} as unknown as AdapterDependencies)
 }
 test('changed screenshot never yields verified diagram', async () => {
   const result = await adapter().applyDiagramPlan!(layoutDiagramPlan(plan([],nodes.slice(0,1)),canvas),new AbortController().signal)
@@ -89,9 +90,9 @@ test('word wrapping retains all words without shrinking text', () => {
 test('label selection uses the rectangle border, never its transparent interior',async()=>{
   const clicks: Array<{x:number;y:number}> = []
   const p = layoutDiagramPlan(plan([],nodes.slice(0,1)),canvas)
-  const driver = {key:async()=>{},drag:async()=>{},polyline:async()=>{},click:async(point:{x:number;y:number})=>{clicks.push(point)},typeText:async()=>{},checkLabelEditor:async()=>{},screenshotFingerprint:async()=>String(++count)}
+  const driver = {key:async()=>{},drag:async()=>{},polyline:async()=>{},click:async(point:{x:number;y:number})=>{clicks.push(point)},typeText:async()=>{},configureStyle:async()=>{},checkLabelEditor:async()=>{},screenshotFingerprint:async()=>String(++count)}
   let count = 0
-  const a = createExcalidrawAdapter({driver,observe:async()=>({editorId:'excalidraw',canvas}),setStage:()=>{}} as unknown as AdapterDependencies)
+  const a = createExcalidrawAdapter({driver,observe:async()=>({editorId:'excalidraw',canvas,zoom:1,contextToken:'test'}),setStage:()=>{}} as unknown as AdapterDependencies)
   await a.applyDiagramPlan!(p,new AbortController().signal)
   assert.deepEqual(clicks[0],{x:p.nodes[0]!.rect.x+p.nodes[0]!.rect.width,y:p.nodes[0]!.rect.y+p.nodes[0]!.rect.height/2})
 })
