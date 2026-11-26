@@ -1,3 +1,4 @@
+import type { VisualStyle } from '../visual-semantics'
 import { approvedGeometryFits } from '../application-viewport'
 import type { EditorId, ObservedContext, Rect } from '../contracts'
 import { type PositionedDiagramPlan } from '../diagram-plan'
@@ -29,7 +30,7 @@ export abstract class GestureAdapter implements DrawingAdapter {
 
   async dispose() { /* The runtime owns the shared debugger attachment. */ }
 
-  protected async activateTool(tool: Tool, signal: AbortSignal) {
+  protected async activateTool(tool: Tool, signal: AbortSignal, _style:VisualStyle='normal') {
     const shortcut = this.shortcuts[tool]
     await this.deps.driver.key(shortcut.key, shortcut.code, signal)
   }
@@ -47,8 +48,8 @@ export abstract class GestureAdapter implements DrawingAdapter {
     }
   }
 
-  protected async createLabeledRect(rect: Rect, label: string, signal: AbortSignal) {
-    await this.activateTool('rectangle', signal)
+  protected async createLabeledRect(rect: Rect, label: string, signal: AbortSignal,style:VisualStyle='normal') {
+    await this.activateTool('rectangle', signal,style)
     await this.deps.driver.drag(
       { x: rect.x, y: rect.y },
       { x: rect.x + rect.width, y: rect.y + rect.height },
@@ -66,6 +67,19 @@ export abstract class GestureAdapter implements DrawingAdapter {
     await this.deps.driver.key('Escape', 'Escape', signal)
   }
 
+  private async createFreeText(rect:Rect,text:string,style:VisualStyle,signal:AbortSignal) {
+    await this.deps.driver.key('Escape','Escape',signal)
+    await this.deps.driver.key('Escape','Escape',signal)
+    await this.deps.driver.key('t','KeyT',signal)
+    await this.deps.driver.configureStyle('text',signal,style)
+    const size=style==='title'?28:20
+    await this.deps.driver.click({x:rect.x,y:rect.y+size/2},signal,text)
+    await this.deps.driver.checkLabelEditor(signal,undefined,size)
+    await this.deps.driver.typeText(text,signal)
+    await this.deps.driver.checkLabelEditor(signal,text,size)
+    await this.deps.driver.key('Escape','Escape',signal)
+  }
+
   private async checkApplicationView(plan: PositionedDiagramPlan, signal: AbortSignal) {
     if(signal.aborted)throw new CanvasmithError('cancelled','Run stopped; partial output may remain.')
     const context = await this.deps.observe()
@@ -80,9 +94,13 @@ export abstract class GestureAdapter implements DrawingAdapter {
     await this.deps.driver.key('Escape', 'Escape', signal)
     this.deps.setStage('drawing', `Creating ${plan.nodes.length} planned diagram nodes`)
     const before = await this.deps.driver.screenshotFingerprint()
-    for (const node of plan.nodes) {
+    // Text goes first so section rectangles cannot capture headings as bound labels.
+    for(const d of plan.decorations??[]){if(d.text){await this.checkApplicationView(plan,signal);await this.createFreeText(d.rect,d.text,d.visualStyle,signal)}}
+    for(const n of plan.nodes.filter(n=>n.role==='annotation')){await this.checkApplicationView(plan,signal);await this.createFreeText(n.rect,n.displayLabel,'note',signal)}
+    for(const d of plan.decorations??[]){if(d.kind==='section'){await this.checkApplicationView(plan,signal);await this.activateTool('rectangle',signal,'section');await this.deps.driver.key('Escape','Escape',signal);await this.deps.driver.key('Escape','Escape',signal);await this.deps.driver.key('l','KeyL',signal);await this.deps.driver.configureStyle('line',signal,'section');const r=d.rect;await this.deps.driver.polyline([{x:r.x,y:r.y},{x:r.x+r.width,y:r.y},{x:r.x+r.width,y:r.y+r.height},{x:r.x,y:r.y+r.height},{x:r.x,y:r.y}],signal,'Section boundary')}}
+    for (const node of plan.nodes.filter(n=>n.role!=='annotation')) {
       await this.checkApplicationView(plan,signal)
-      await this.createLabeledRect(node.rect, node.displayLabel, signal)
+      await this.createLabeledRect(node.rect, node.displayLabel, signal,node.visualStyle)
     }
 
     const nodes = new Map(plan.nodes.map(node => [node.id, node]))
@@ -91,7 +109,7 @@ export abstract class GestureAdapter implements DrawingAdapter {
       await this.checkApplicationView(plan,signal)
       const from = nodes.get(edge.from)!
       const to = nodes.get(edge.to)!
-      await this.activateTool('arrow', signal)
+      await this.activateTool('arrow', signal,plan.edgeStyles?.[index])
       await this.deps.driver.polyline(
         plan.routes[index]!.points,
         signal,

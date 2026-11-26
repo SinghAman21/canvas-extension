@@ -1,3 +1,4 @@
+import type { VisualStyle } from '../visual-semantics'
 import { approvedGeometryFits } from '../application-viewport'
 import type { PositionedDiagramPlan } from '../diagram-plan'
 import { DIAGRAM_STYLE } from '../diagram-style'
@@ -7,14 +8,15 @@ import type { DrawingAdapterFactory } from './types'
 
 class ExcalidrawAdapter extends GestureAdapter {
   readonly id = 'excalidraw' as const
-  protected override async activateTool(tool: 'selection' | 'rectangle' | 'arrow', signal: AbortSignal) {
+  protected override async activateTool(tool: 'selection' | 'rectangle' | 'arrow', signal: AbortSignal, style:VisualStyle='normal') {
+    if (tool === 'rectangle') await this.prepareTextStyle(signal)
     if (tool !== 'selection') {
       // Deselect before setting defaults: never restyle a pre-existing selection.
       await this.deps.driver.key('Escape', 'Escape', signal)
       await this.deps.driver.key('Escape', 'Escape', signal)
     }
     await super.activateTool(tool, signal)
-    if (tool !== 'selection') await this.deps.driver.configureStyle(tool, signal)
+    if (tool !== 'selection') await this.deps.driver.configureStyle(tool, signal,style)
   }
 
   private async prepareTextStyle(signal: AbortSignal) {

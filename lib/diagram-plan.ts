@@ -1,3 +1,5 @@
+import { analyzeFlow, type VisualStyle } from './visual-semantics'
+import { semanticPlacement, sectionPlacements, decorationLayouts, compositionScore } from './semantic-layout'
 import { DIAGRAM_STYLE, measureLabel, type LabelMeasurement } from './diagram-style'
 import { routeConnector, type ConnectorRoute } from './diagram-routing'
 import * as v from 'valibot'
@@ -7,16 +9,22 @@ import { CanvasmithError } from './errors'
 const nodeSchema = v.object({
   id: v.pipe(v.string(), v.trim(), v.regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,47}$/)),
   label: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(120)),
+  role: v.optional(v.picklist(['process','store','external','annotation'])),
+  importance: v.optional(v.picklist(['primary','normal','supporting'])),
+  sectionId: v.optional(v.pipe(v.string(),v.regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,47}$/))),
   shape: v.optional(v.picklist(['rectangle', 'rounded-rectangle']))
 })
 
 const edgeSchema = v.object({
   from: v.pipe(v.string(), v.trim(), v.regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,47}$/)),
   to: v.pipe(v.string(), v.trim(), v.regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,47}$/)),
-  label: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(80)))
+  label: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(80))),
+  kind: v.optional(v.picklist(['primary','secondary','feedback']))
 })
 
 const planSchema = v.object({
+  schemaVersion: v.optional(v.picklist([1,2])),
+  sections: v.optional(v.pipe(v.array(v.object({id:v.pipe(v.string(),v.regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,47}$/)),title:v.pipe(v.string(),v.trim(),v.minLength(1),v.maxLength(80))})),v.maxLength(4))),
   title: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(120))),
   nodes: v.pipe(v.array(nodeSchema), v.minLength(1), v.maxLength(12)),
   edges: v.pipe(v.array(edgeSchema), v.maxLength(24))
@@ -25,13 +33,16 @@ const planSchema = v.object({
 export type DiagramNode = v.InferOutput<typeof nodeSchema>
 export type DiagramEdge = v.InferOutput<typeof edgeSchema>
 export type DiagramPlan = v.InferOutput<typeof planSchema>
-export type PositionedDiagramNode = DiagramNode & { rect: Rect; displayLabel: string; textMeasurement: LabelMeasurement }
-export type PositionedDiagramPlan = Omit<DiagramPlan, 'nodes'> & { nodes: PositionedDiagramNode[]; canvas: Rect; routes: ConnectorRoute[]; renderContext?: { zoom: number; contextToken: string; styleVersion: string } }
+export type PositionedDiagramNode = DiagramNode & { rect: Rect; displayLabel: string; textMeasurement: LabelMeasurement; visualStyle?: VisualStyle }
+export type PositionedDiagramPlan = Omit<DiagramPlan, 'nodes'> & { nodes: PositionedDiagramNode[]; canvas: Rect; routes: ConnectorRoute[]; edgeStyles?: VisualStyle[]; decorations?: DiagramDecoration[]; composition?: {candidate: string; score: number; primaryFlow: string[]}; renderContext?: { zoom: number; contextToken: string; styleVersion: string } }
+
+export type DiagramDecoration = {kind:'title'|'heading'|'section';text?:string;rect:Rect;visualStyle:VisualStyle}
 
 export type DiagramPlanSummary = {
   title: string
   nodes: DiagramNode[]
   edges: DiagramEdge[]
+  sections?: DiagramPlan['sections']
   nodeCount: number
   edgeCount: number
 }
@@ -49,6 +60,10 @@ export function parseDiagramPlan(value: unknown): DiagramPlan {
     if (ids.has(node.id)) throw new CanvasmithError('invalid_plan', `The provider returned the duplicate node ID "${node.id}".`)
     ids.add(node.id)
   }
+  const sectionIds = new Set<string>()
+  for(const section of plan.sections??[]){if(sectionIds.has(section.id))throw new CanvasmithError('invalid_plan','Duplicate section ID.');sectionIds.add(section.id)}
+  for(const node of plan.nodes){if(node.sectionId&&!sectionIds.has(node.sectionId))throw new CanvasmithError('invalid_plan',`Unknown section for ${node.id}.`)}
+  const annotations = new Set(plan.nodes.filter(n=>n.role==='annotation').map(n=>n.id))
   const edgeIds = new Set<string>()
   for (const edge of plan.edges) {
     const key = `${edge.from}:${edge.to}`
@@ -57,6 +72,7 @@ export function parseDiagramPlan(value: unknown): DiagramPlan {
     if (!ids.has(edge.from) || !ids.has(edge.to)) {
       throw new CanvasmithError('invalid_plan', 'The provider returned a connector that references an unknown node.')
     }
+    if (annotations.has(edge.from)||annotations.has(edge.to))throw new CanvasmithError('invalid_plan','Annotations are free-standing notes and cannot be connector endpoints. Use a process node instead.')
     if (edge.from === edge.to) throw new CanvasmithError('invalid_plan', 'The provider returned a self-referencing connector.')
   }
   return plan
@@ -65,8 +81,9 @@ export function parseDiagramPlan(value: unknown): DiagramPlan {
 export function summarizeDiagramPlan(plan: DiagramPlan): DiagramPlanSummary {
   return {
     title: plan.title ?? 'Untitled diagram',
-    nodes: plan.nodes.map(({ id, label, shape }) => ({ id, label, shape })),
+    nodes: plan.nodes.map(({id,label,shape,role,importance,sectionId}) => ({id,label,shape,role,importance,sectionId})),
     edges: plan.edges.map(edge => ({ ...edge })),
+    sections:plan.sections?.map(section=>({...section})),
     nodeCount: plan.nodes.length,
     edgeCount: plan.edges.length
   }
@@ -78,7 +95,7 @@ export function layoutDiagramPlan(plan: DiagramPlan, canvas: Rect, options: { me
   // Excalidraw opens its style panel as soon as a drawing tool is activated.
   // Reserve its left-hand footprint; it intercepts gestures even over the canvas.
   const observedCanvas = { ...canvas }
-  canvas = { ...canvas, x: canvas.x + 180, width: canvas.width - 180 }
+  canvas = { ...canvas, x: canvas.x + 180, width: canvas.width - 180, height:canvas.height-56 }
   if (options.context && options.context.zoom !== 1) throw new CanvasmithError('invalid_plan', 'Confirm 100% editor zoom before laying out the diagram.')
   const measurements = new Map(plan.nodes.map(node => {
     // Offline callers/tests may use conservative metrics; the extension always
@@ -88,6 +105,12 @@ export function layoutDiagramPlan(plan: DiagramPlan, canvas: Rect, options: { me
     if (measured.originalText !== node.label || ![measured.width, measured.height, measured.textWidth, measured.textHeight].every(v => Number.isFinite(v) && v >= 0)) throw new CanvasmithError('invalid_plan', 'Label measurements are stale or invalid. Create a fresh plan.')
     return [node.id, measured] as const
   }))
+  for(const [id,m] of Object.entries(options.measurements??{}))if(id.startsWith('@'))measurements.set(id,m)
+  const flow = analyzeFlow(plan)
+  for(const node of plan.nodes){if(flow.nodeStyles.get(node.id)==='hero'){const m=measurements.get(node.id)!;measurements.set(node.id,{...m,width:m.width+24,height:m.height+16})}}
+  const titleReserve=plan.title?Math.max(90,(options.measurements?.['@title']?.textHeight??35)+54):0
+  const graphCanvas = {...canvas,y:canvas.y+titleReserve,height:canvas.height-titleReserve}
+  canvas=graphCanvas
   const horizontalGap = 80
   const verticalGap = 64
   const nodeOrder = new Map(plan.nodes.map((node, index) => [node.id, index]))
@@ -100,6 +123,7 @@ export function layoutDiagramPlan(plan: DiagramPlan, canvas: Rect, options: { me
   const visit = (id: string) => {
     state.set(id,1)
     for (const edge of plan.edges.filter(e => e.from === id)) {
+      if(edge.kind==='feedback'){feedback.add(edge);continue}
       if (state.get(edge.to) === 1) feedback.add(edge)
       else if (!state.has(edge.to)) visit(edge.to)
     }
@@ -156,6 +180,9 @@ export function layoutDiagramPlan(plan: DiagramPlan, canvas: Rect, options: { me
   }
 
   const candidates: Array<Map<string, Rect>> = []
+  const candidateNames: string[] = []
+  for(const vertical of [false,true]){const candidate=semanticPlacement(plan,flow.spine,measurements,canvas,vertical);if(candidate){candidates.push(candidate);candidateNames.push(vertical?'primary-vertical':'primary-horizontal')}}
+  for(const candidate of sectionPlacements(plan,measurements,canvas)){candidates.push(candidate);candidateNames.push('sections')}
   // Each layer has its own major-axis size; every node retains its own rectangle.
   const placement = (groups: DiagramNode[][], vertical: boolean) => {
     const major = groups.map(group => Math.max(...group.map(n => vertical ? measurements.get(n.id)!.height : measurements.get(n.id)!.width)))
@@ -179,7 +206,7 @@ export function layoutDiagramPlan(plan: DiagramPlan, canvas: Rect, options: { me
       })
       majorOffset += major[i]! + (vertical ? verticalGap : horizontalGap)
     })
-    candidates.push(rects)
+    candidates.push(rects);candidateNames.push(vertical?'layers-vertical':'layers-horizontal')
   }
   const groups = orderedLayers.map(layer => columns.get(layer)!)
   placement(groups,false); placement(groups,true)
@@ -192,16 +219,24 @@ export function layoutDiagramPlan(plan: DiagramPlan, canvas: Rect, options: { me
     }
     placement(rows,true)
   }
-  for (const rects of candidates) {
-    const nodes = plan.nodes.map(node => ({...node,rect:rects.get(node.id)!,displayLabel:measurements.get(node.id)!.displayText,textMeasurement:measurements.get(node.id)!}))
+  let best: PositionedDiagramPlan | undefined
+  let bestScore=Infinity
+  for (const [candidateIndex,rects] of candidates.entries()) {
+    const decorations=decorationLayouts(plan,rects,observedCanvas,options.measurements)
+    if(!decorations)continue
+    const obstacles=[...rects.values(),...decorations.filter(d=>d.kind!=='section').map(d=>d.rect)]
+    const nodes = plan.nodes.map(node => ({...node,rect:rects.get(node.id)!,displayLabel:measurements.get(node.id)!.displayText,textMeasurement:measurements.get(node.id)!,visualStyle:flow.nodeStyles.get(node.id)}))
     const routes: ConnectorRoute[] = []
     for (const edge of plan.edges) {
-      const route = routeConnector(rects.get(edge.from)!,rects.get(edge.to)!,[...rects.values()],canvas,routes)
+      const route = routeConnector(rects.get(edge.from)!,rects.get(edge.to)!,obstacles,canvas,routes,{feedback:flow.feedback.has(plan.edges.indexOf(edge))})
       if (!route) break
       routes.push(route)
     }
-    if (routes.length === plan.edges.length) return {...plan,nodes,canvas:observedCanvas,routes,renderContext:options.context ? {zoom:options.context.zoom!,contextToken:options.context.contextToken,styleVersion:DIAGRAM_STYLE.version} : undefined}
+    if(routes.length!==plan.edges.length)continue
+    const score=compositionScore(plan,rects,routes,flow.spine)+(candidateNames[candidateIndex]==='sections'?-100:0)
+    if(score<bestScore){bestScore=score;best={...plan,nodes,canvas:observedCanvas,routes,decorations,edgeStyles:flow.edgeStyles,composition:{candidate:candidateNames[candidateIndex]!,score,primaryFlow:flow.spine},renderContext:options.context ? {zoom:options.context.zoom!,contextToken:options.context.contextToken,styleVersion:DIAGRAM_STYLE.version} : undefined}}
   }
+  if(best)return best
   throw new CanvasmithError('invalid_plan', candidates.length
     ? 'The nodes fit, but there is not enough space between them to route a connector. Try a larger canvas or fewer nodes.'
     : 'The diagram cannot fit at readable size after trying horizontal, vertical, and folded flows. Shorten labels or split the diagram.')

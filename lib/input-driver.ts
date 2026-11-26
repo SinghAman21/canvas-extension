@@ -1,3 +1,4 @@
+import type { VisualStyle } from './visual-semantics'
 import type { LabelMeasurement } from './diagram-style'
 import type { CursorEvent, Rect, ObservedContext } from './contracts'
 import { CanvasmithError } from './errors'
@@ -49,7 +50,7 @@ export class CdpInputDriver {
     return chrome.debugger.sendCommand({ tabId: this.tabId }, method, params)
   }
 
-  async moveTo(point: Point, signal: AbortSignal, label?: string) {
+  async moveTo(point: Point, signal: AbortSignal, label?: string, modifiers = 0) {
     const start = this.cursor
     const distance = Math.hypot(point.x - start.x, point.y - start.y)
     const steps = this.fast ? 1 : Math.max(4, Math.min(24, Math.ceil(distance / 32)))
@@ -60,22 +61,22 @@ export class CdpInputDriver {
       const x = start.x + (point.x - start.x) * eased
       const y = start.y + (point.y - start.y) * eased
       await this.onCursor({ type: 'move', x, y, label })
-      await this.command('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
+      await this.command('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, modifiers })
       if (!this.fast) await delay(8, signal)
     }
     this.cursor = point
   }
 
-  async click(point: Point, signal: AbortSignal, label?: string, clickCount = 1) {
-    await this.moveTo(point, signal, label)
+  async click(point: Point, signal: AbortSignal, label?: string, clickCount = 1, modifiers = 0) {
+    await this.moveTo(point, signal, label, modifiers)
     await this.onCursor({ type: 'down', ...point, label })
     await this.command('Input.dispatchMouseEvent', {
-      type: 'mousePressed', ...point, button: 'left', buttons: 1, clickCount
+      type: 'mousePressed', ...point, button: 'left', buttons: 1, clickCount, modifiers
     })
     await delay(this.fast ? 12 : 45, signal)
     await this.onCursor({ type: 'up', ...point, label })
     await this.command('Input.dispatchMouseEvent', {
-      type: 'mouseReleased', ...point, button: 'left', buttons: 0, clickCount
+      type: 'mouseReleased', ...point, button: 'left', buttons: 0, clickCount, modifiers
     })
     await delay(this.fast ? 20 : 80, signal)
   }
@@ -141,9 +142,9 @@ export class CdpInputDriver {
     return result.value
   }
 
-  async configureStyle(tool: 'rectangle' | 'text' | 'arrow', signal: AbortSignal) {
+  async configureStyle(tool: 'rectangle' | 'text' | 'arrow' | 'line', signal: AbortSignal, style:VisualStyle='normal') {
     if (signal.aborted) throw new CanvasmithError('cancelled', 'Run stopped.')
-    const response = await chrome.tabs.sendMessage(this.tabId, { target: 'content', kind: 'CONFIGURE_STYLE', tool }, { frameId: 0 })
+    const response = await chrome.tabs.sendMessage(this.tabId, { target: 'content', kind: 'CONFIGURE_STYLE', tool, style }, { frameId: 0 })
     if (!response?.ok) throw new CanvasmithError('verification_failed', response?.error ?? 'Could not configure editor style.')
     if (response.value.opacity !== 100) {
       await this.click(response.value.opacityPoint, signal)
@@ -154,10 +155,10 @@ export class CdpInputDriver {
     if (!confirmed?.ok) throw new CanvasmithError('verification_failed', confirmed?.error ?? 'Editor style was not confirmed.')
   }
 
-  async checkLabelEditor(signal: AbortSignal, expected?: string) {
+  async checkLabelEditor(signal: AbortSignal, expected?: string, fontSize:number=20) {
     for (let attempt = 0; attempt < 15; attempt++) {
       if (signal.aborted) throw new CanvasmithError('cancelled', 'Run stopped; partial drawing may remain.')
-      const result = await chrome.tabs.sendMessage(this.tabId, { target: 'content', kind: 'CHECK_LABEL', expected })
+      const result = await chrome.tabs.sendMessage(this.tabId, { target: 'content', kind: 'CHECK_LABEL', expected, fontSize })
       if (result?.ok) return
       await delay(100, signal)
     }

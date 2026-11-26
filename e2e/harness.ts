@@ -13,17 +13,17 @@ function observe(): ObservedContext {
 }
 export async function prepare(plan: DiagramPlan) {
   await normalizeEditorZoom()
-  const measurements = await measureEditorLabels(plan.nodes)
+  const measurements = await measureEditorLabels(plan.nodes,plan.title,plan.sections)
   const context = observe()
   return layoutDiagramPlan(plan,context.canvas,{measurements,context})
 }
 export async function run(plan: PositionedDiagramPlan) {
   Object.assign(globalThis, {chrome:{
     debugger:{attach:async()=>{},detach:async()=>{},sendCommand:async(_target:unknown,method:string,params:object)=>window.cdpCommand(method,params)},
-    tabs:{sendMessage:async(_id:number,message:{kind:string;tool:'rectangle'|'text'|'arrow';expected?:string})=>{
-      if(message.kind==='CONFIGURE_STYLE')return {ok:true,value:await configureEditorStyle(message.tool)}
+    tabs:{sendMessage:async(_id:number,message:{kind:string;tool:'rectangle'|'text'|'arrow'|'line';expected?:string;fontSize?:number;style?:import('../lib/visual-semantics').VisualStyle})=>{
+      if(message.kind==='CONFIGURE_STYLE')return {ok:true,value:await configureEditorStyle(message.tool,message.style)}
       if(message.kind==='FINISH_STYLE'){finishEditorStyle();return {ok:true}}
-      if(message.kind==='CHECK_LABEL')return {ok:checkEditorLabel(message.expected)}
+      if(message.kind==='CHECK_LABEL')return {ok:checkEditorLabel(message.expected,message.fontSize)}
       throw new Error(`Unexpected message ${message.kind}`)
     }}
   }})

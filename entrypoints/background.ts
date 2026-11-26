@@ -186,7 +186,7 @@ class ExtensionRuntime {
     const context = await this.observe(this.status.tabId)
     if (context.editorId === 'excalidraw') {
       this.publish({ detail: 'Preparing a readable layout: setting the editor view to 100% and measuring 20px labels. Existing shapes are unchanged.' })
-      const prepared = await chrome.tabs.sendMessage(this.status.tabId, { target: 'content', kind: 'PREPARE_LAYOUT', nodes: plan.nodes }, { frameId: 0 }) as { ok: boolean; value?: {context: ObservedContext; measurements: Record<string, LabelMeasurement>}; error?: string }
+      const prepared = await chrome.tabs.sendMessage(this.status.tabId, { target: 'content', kind: 'PREPARE_LAYOUT', nodes: plan.nodes,title:plan.title,sections:plan.sections }, { frameId: 0 }) as { ok: boolean; value?: {context: ObservedContext; measurements: Record<string, LabelMeasurement>}; error?: string }
       if (generation !== this.planningGeneration) return
       if (!prepared.ok || !prepared.value) throw new CanvasmithError('verification_failed', prepared.error ?? 'Could not prepare editor text and zoom.')
       this.pendingPlan = layoutDiagramPlan(plan, prepared.value.context.canvas, { measurements: prepared.value.measurements, context: prepared.value.context })

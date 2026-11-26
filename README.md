@@ -46,7 +46,7 @@ After source changes, run `npm run build`, click **Reload** on the Canvasmith ca
 2. Connect the supported editor tab. The background worker asks the content script to identify the editor and report the canvas rectangle, viewport, and visible controls. Connection itself does not attach a debugger.
 3. Optionally import a custom editor skill in Settings. The imported text augments the packaged skill for **that editor only**; only import files you trust. It is included in requests sent to your provider.
 4. Write a prompt and click **Send**. Canvasmith constructs the provider instruction from `skills/base.md`, the matching `skills/<editor>.md`, any imported skill, and the plan schema. The extension sends the prompt to the selected provider; it does not run an on-device model.
-5. Canvasmith parses and validates the returned JSON: 1–12 labeled nodes, up to 24 directed edges, unique node IDs, valid endpoints, no self-edges or duplicate edges. Cycles are rejected during layout. It assigns coordinates locally from the directed graph and visible canvas bounds. The AI is not allowed to supply screen coordinates.
+5. Canvasmith parses and validates the returned JSON: 1–12 labeled nodes, up to 24 directed edges, unique node IDs, valid endpoints, no self-edges or duplicate edges. Cyclic return edges are retained and routed separately from dependency ranking. It assigns coordinates locally from the directed graph and visible canvas bounds. The AI is not allowed to supply screen coordinates.
 6. The side panel displays the plan title and counts. **Apply** is a separate, user-triggered step; **Discard** removes the pending plan.
 7. For Excalidraw, **Apply** temporarily attaches `chrome.debugger`, dispatches mouse/keyboard events to draw rectangles, text, and arrows, checks text-editor entry for every label, records screenshot change only as diagnostic evidence, reports partial verification, and detaches in a `finally` block. Stop requests are handled at input boundaries.
 
@@ -376,3 +376,28 @@ arrows with exact expected endpoint bindings**, at a 1030 × 824 content viewpor
 The output screenshot was visually inspected for readable labels, complete bounds
 and connector placement. Earlier iterations exposed and fixed compact-control
 failures and debugger-banner resizing that the isolated transport harness missed.
+
+
+### Meaningful layout and richer diagram styling (guide items 4–5)
+
+The coordinate-free graph now accepts optional semantic roles, importance,
+primary/secondary/feedback edges and named sections (`schemaVersion: 2`; existing
+minimal plans still work). Local code chooses among primary-flow, grouped-section,
+dependency-layer and folded candidates using a deterministic composition score.
+Side dependencies stay near their owners when space permits; feedback paths return
+outside the main sequence. Original labels and every valid relationship are preserved.
+
+A restrained visual vocabulary distinguishes focal components, ordinary components,
+supporting dependencies, return paths, titles, headings and annotations. It varies
+stroke style, stroke width, roughness, rounded/sharp geometry, background/stroke
+colors and typography. One focal component gets blue emphasis; supporting content
+remains readable rather than being faded. Section boundaries use dashed native
+structural lines so they cannot steal component arrow bindings. They are visual
+regions, not atomic editor groups. Background texture remains editor-controlled
+when the hosted UI does not expose a fill-pattern control.
+
+See [the semantic diagram implementation](docs/semantic-diagrams.md) for details.
+The planner never supplies screen coordinates or arbitrary raw style values.
+Annotations have no container and cannot be connector endpoints. Edge-label text
+is still review-only. Graphical preview and automatic runtime binding readback
+remain future work; test readback does not change the runtime's partial receipt.

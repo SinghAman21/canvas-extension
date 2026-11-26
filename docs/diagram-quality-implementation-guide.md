@@ -2,9 +2,9 @@
 
 Implementation guide · 14 November 2026
 
-This document explains what to improve, why it matters, and how to check that each improvement works. Items **1–3 are implemented** as described in the status note below; the remaining items describe planned work. It starts with simple examples, followed by instructions for the person implementing the change.
+This document explains what to improve, why it matters, and how to check that each improvement works. Items **1–5 are implemented** as described in the status note below; the remaining items describe planned work. It starts with simple examples, followed by instructions for the person implementing the change.
 
-## Implementation status: items 1–3
+## Implementation status: items 1–5
 
 Implemented on 14 November 2026. The detailed sections below remain the design and
 acceptance criteria. Current behavior uses the allowed **normalize-to-100%** option:
@@ -19,8 +19,7 @@ its own measured size and padding. Original labels and display wrapping are sepa
 
 Unit coverage is in `tests/readable-layout.test.ts`; reproducible editor coverage is
 in `e2e/readable-diagram.spec.ts`. See README for commands and the test transport's
-limits. Native runtime readback, visual preview, and the other numbered items remain
-separate work.
+limits. Items 4 and 5 now add meaning-based candidate scoring, primary flows with nearby side dependencies, 28px titles, free-standing annotations, labeled sections and a semantic visual vocabulary. See [Meaningful layout and visual hierarchy](semantic-diagrams.md) for the contract, style table, algorithms and editor-specific limits. Native runtime readback, visual preview, and items 6–13 beyond the required dependencies remain separate work.
 
 Validation recorded on 14 November 2026:
 
@@ -66,6 +65,18 @@ The provider returns a graph: labeled nodes and directed edges without coordinat
 Recent work added word wrapping, alternate layout orientations, folded rows, routed connectors, cycle handling, border selection for label editing, and connection recovery. These improvements do not yet solve zoom-aware typography, controlled styling, or preview fidelity.
 
 The recording exposed the main remaining problem: the editor was at **14% zoom**. Rectangles were drawn using screen distances, while labels retained an editor font size expressed in drawing units. A 20-unit label at 14% zoom is approximately 2.8 screen pixels tall. “The label exists” therefore does not mean “the label is readable.”
+
+### Items 4–5 completion checks
+
+- [x] A stable primary path and nearby side dependencies guide the composition.
+- [x] Multiple fitting candidates are scored for continuity, bends, crossings, length and grouping.
+- [x] Titles, section headings, components and annotations have distinct visual roles.
+- [x] Stroke style/width, roughness, geometry, background/stroke color and typography convey meaning.
+- [x] Valid relationships are preserved, and annotations/sections are validated.
+- [x] Playwright inspected actual native attributes and endpoint identities in wide and compact viewports.
+- [x] A live configured-provider run passed through the unpacked extension and native side panel.
+
+Details, measured limits and test records are in [the semantic diagram guide](semantic-diagrams.md). Fill texture remains editor-controlled when its UI control is unavailable. Runtime semantic readback and the graphical review preview are still separate work.
 
 ## Reading map and priorities
 

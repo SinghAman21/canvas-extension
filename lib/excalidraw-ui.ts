@@ -1,3 +1,4 @@
+import { visualStyle, type VisualStyle } from './visual-semantics'
 import { DIAGRAM_STYLE, measureLabel, type LabelMeasurement } from './diagram-style'
 import { CanvasmithError } from './errors'
 
@@ -33,15 +34,18 @@ export async function normalizeEditorZoom() {
   reset.click()
   await until(() => readEditorZoom() === 1 ? true : undefined, '100% zoom')
 }
-export async function measureEditorLabels(nodes: Array<{ id: string; label: string }>): Promise<Record<string, LabelMeasurement>> {
-  const text = nodes.map(n => n.label).join('\n')
+export async function measureEditorLabels(nodes: Array<{ id: string; label: string; role?:string }>, title?:string, sections?:Array<{id:string;title:string}>): Promise<Record<string, LabelMeasurement>> {
+  const text = [...nodes.map(n => n.label),title??'',...(sections??[]).map(s=>s.title)].join('\n')
   const font = `${DIAGRAM_STYLE.fontSize}px ${DIAGRAM_STYLE.fontFamily}`
   if (!(await fontLoad(font, text)).length) throw new CanvasmithError('verification_failed', 'Excalidraw hand-drawn font is unavailable. Wait for editor fonts to load and retry.')
   if (/[^\u0000-\u024f]/u.test(text)) await fontLoad(`${DIAGRAM_STYLE.fontSize}px Xiaolai`, text)
   const context = document.createElement('canvas').getContext('2d')
   if (!context) throw new CanvasmithError('verification_failed', 'Text measurement is unavailable in this editor.')
   context.font = `${DIAGRAM_STYLE.fontSize}px ${DIAGRAM_STYLE.fontStack}`
-  return Object.fromEntries(nodes.map(n => [n.id, measureLabel(n.label, text => context.measureText(text).width)]))
+  const result=Object.fromEntries(nodes.map(n => [n.id, measureLabel(n.label, text => context.measureText(text).width,{freeText:n.role==='annotation'})]))
+  for(const section of sections??[])result[`@section:${section.id}`]=measureLabel(section.title,text=>context.measureText(text).width,{freeText:true})
+  if(title){await fontLoad(`28px ${DIAGRAM_STYLE.fontFamily}`,title);context.font=`28px ${DIAGRAM_STYLE.fontStack}`;result['@title']=measureLabel(title,text=>context.measureText(text).width,{fontSize:28,freeText:true,maxTextWidth:Math.max(160,innerWidth-330)})}
+  return result
 }
 function panel() {
   const root = document.querySelector('section.selected-shape-actions')
@@ -72,27 +76,29 @@ async function arrowhead(side: 'start' | 'end', name: string) {
 }
 
 /** Operates only the visible editor controls. No editor globals or React internals. */
-export async function configureEditorStyle(tool: 'rectangle' | 'text' | 'arrow') {
+export async function configureEditorStyle(tool: 'rectangle' | 'text' | 'arrow' | 'line', name:VisualStyle='normal') {
   await until(() => document.querySelector(`[data-testid="toolbar-${tool}"][aria-pressed="true"]`) ? true : undefined, `${tool} tool`)
-  if (panel().querySelector('.compact-shape-actions')) return configureCompactStyle(tool)
+  const style=visualStyle(name)
+  if (panel().querySelector('.compact-shape-actions')) return configureCompactStyle(tool,name)
   compactOpacityTrigger = undefined
-  await select('[data-testid="color-top-pick-#1e1e1e"]')
+  await setColor('elementStroke',style.stroke)
   if (tool === 'text') {
     await select('[data-testid="font-family-hand-drawn"]')
-    await select('[data-testid="fontSize-medium"]')
-    await select('[data-testid="align-horizontal-center"]')
+    await select(`[data-testid="fontSize-${style.font}"]`)
+    await select(`[data-testid="${style.align==='left'?'align-left':'align-horizontal-center'}"]`)
   } else {
-    await select('[data-testid="strokeWidth-medium"]')
-    await select('label[title="Solid"] input[name="strokeStyle"]')
-    await select('label[title="Artist"] input[name="sloppiness"]')
+    await select(`[data-testid="strokeWidth-${style.width}"]`)
+    await select(`label[title="${style.line}"] input[name="strokeStyle"]`)
+    await select(`label[title="${style.rough}"] input[name="sloppiness"]`)
     if (tool === 'rectangle') {
-      await select('[data-testid="color-top-pick-transparent"]')
-      await select('label[title="Round"] input[name="edges"]')
-    } else {
+      await setColor('elementBackground',style.background)
+      if(style.background!=='transparent'&&document.querySelector('input[name="fill"]'))await select('label[title="Hachure"] input[name="fill"]')
+      await select(`label[title="${style.edges}"] input[name="edges"]`)
+    } else if(tool==='arrow') {
       // Sharp multi-point arrows preserve the obstacle-avoiding routed vertices.
       await select('[data-testid="sharp-arrow"]')
       await arrowhead('start', 'None'); await arrowhead('end', 'Arrow')
-    }
+    } else if(document.querySelector('input[name="edges"]'))await select(`label[title="${style.edges}"] input[name="edges"]`)
   }
   const opacity = panel().querySelector<HTMLInputElement>('[data-testid="opacity"]')
   if (!opacity) throw new CanvasmithError('verification_failed', 'Opacity control is unavailable.')
@@ -106,12 +112,12 @@ export function finishEditorStyle() {
   compactOpacityTrigger = undefined
   document.querySelector<HTMLElement>('.excalidraw')?.focus({ preventScroll: true })
 }
-export function checkEditorLabel(expected?: string) {
+export function checkEditorLabel(expected?: string, fontSize:number=20) {
   const active = document.activeElement
   if (!(active instanceof HTMLTextAreaElement) || !active.matches('.excalidraw-wysiwyg') || !active.closest('.excalidraw')) return false
   const style = getComputedStyle(active)
   // At the normalized zoom this is both scene and displayed font size.
-  return readEditorZoom() === 1 && parseFloat(style.fontSize) === DIAGRAM_STYLE.fontSize &&
+  return readEditorZoom() === 1 && parseFloat(style.fontSize) === fontSize &&
     style.fontFamily.includes(DIAGRAM_STYLE.fontFamily) && active.getBoundingClientRect().width > 0 &&
     (expected === undefined || active.value === expected)
 }
@@ -130,15 +136,16 @@ async function closePopup(button: HTMLElement) {
   if (button.getAttribute('aria-expanded') === 'true' || button.getAttribute('aria-pressed') === 'true') button.click()
   await wait()
 }
-async function compactColor(kind: 'elementStroke' | 'elementBackground', color: 'black' | 'transparent') {
-  const trigger = panel().querySelector<HTMLElement>(`button[data-openpopup="${kind}"]`)
+async function compactColor(kind: 'elementStroke' | 'elementBackground', color: 'black' | 'gray' | 'blue' | 'transparent') {
+  const trigger = panel().querySelector<HTMLElement>(`button[data-openpopup="${kind}"],button[aria-label="${kind==='elementStroke'?'Stroke':'Background'}"]`)
   if (!visible(trigger)) throw new CanvasmithError('verification_failed', 'Compact color control is unavailable.')
   await openPopup(trigger)
   await select(`[data-testid="color-${color}"]`)
   await closePopup(trigger)
 }
-async function configureCompactStyle(tool: 'rectangle' | 'text' | 'arrow') {
-  await compactColor('elementStroke','black')
+async function configureCompactStyle(tool: 'rectangle' | 'text' | 'arrow' | 'line',name:VisualStyle) {
+  const style=visualStyle(name)
+  await compactColor('elementStroke',style.stroke)
   if (tool === 'text') {
     const font = compactButton('Show font picker')
     await openPopup(font)
@@ -147,24 +154,31 @@ async function configureCompactStyle(tool: 'rectangle' | 'text' | 'arrow') {
     await until(() => document.querySelector('button[title="Excalifont"].dropdown-menu-item--selected') ? true : undefined,'Excalifont selected')
     await closePopup(font)
     const align = compactButton('Text align'); await openPopup(align)
-    await select('[data-testid="fontSize-medium"]');await select('[data-testid="align-horizontal-center"]')
+    await select(`[data-testid="fontSize-${style.font}"]`);await select(`[data-testid="${style.align==='left'?'align-left':'align-horizontal-center'}"]`)
     await closePopup(align)
-  } else if (tool === 'rectangle') await compactColor('elementBackground','transparent')
-  else {
+  } else if (tool === 'rectangle') await compactColor('elementBackground',style.background)
+  else if(tool==='arrow') {
     const arrow = compactButton('Arrow type');await openPopup(arrow)
     await select('[data-testid="sharp-arrow"]');await arrowhead('start','None');await arrowhead('end','Arrow')
     await closePopup(arrow)
   }
   const stroke = compactButton('Stroke');await openPopup(stroke)
   if (tool !== 'text') {
-    await select('[data-testid="strokeWidth-medium"]')
-    await select('label[title="Solid"] input[name="strokeStyle"]')
-    await select('label[title="Artist"] input[name="sloppiness"]')
-    if (tool === 'rectangle') await select('label[title="Round"] input[name="edges"]')
+    await select(`[data-testid="strokeWidth-${style.width}"]`)
+    await select(`label[title="${style.line}"] input[name="strokeStyle"]`)
+    await select(`label[title="${style.rough}"] input[name="sloppiness"]`)
+    if (tool === 'rectangle'||tool==='line') await select(`label[title="${style.edges}"] input[name="edges"]`)
   }
   compactOpacityTrigger = stroke
   const opacity = document.querySelector<HTMLInputElement>('[role="dialog"] [data-testid="opacity"]')
   if (!opacity) throw new CanvasmithError('verification_failed','Compact opacity control is unavailable.')
   const r = opacity.getBoundingClientRect()
   return { opacity:Number(opacity.value),opacityPoint:{x:r.right-2,y:r.top+r.height/2} }
+}
+
+async function setColor(kind:'elementStroke'|'elementBackground',color:'black'|'gray'|'blue'|'transparent') {
+ const hex=kind==='elementBackground'?(color==='blue'?'#a5d8ff':'transparent'):({black:'#1e1e1e',gray:'#343a40',blue:'#1971c2',transparent:'transparent'}[color])
+ const selector=`[data-testid="color-top-pick-${hex}"]`
+ if([...document.querySelectorAll(selector)].some(visible))await select(selector)
+ else await compactColor(kind,color)
 }

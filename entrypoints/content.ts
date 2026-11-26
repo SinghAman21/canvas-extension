@@ -1,3 +1,4 @@
+import type { VisualStyle } from '../lib/visual-semantics'
 import { readEditorZoom, normalizeEditorZoom, measureEditorLabels, configureEditorStyle, finishEditorStyle, checkEditorLabel } from '../lib/excalidraw-ui'
 import { defineContentScript } from 'wxt/utils/define-content-script'
 import type { CursorEvent, EditorId, ObservedContext, Rect } from '../lib/contracts'
@@ -5,9 +6,9 @@ import { identifyEditor } from '../lib/sites'
 
 type ContentMessage =
   | { target: 'content'; kind: 'OBSERVE_CONTEXT' }
-  | { target: 'content'; kind: 'CHECK_LABEL'; expected?: string }
-  | { target: 'content'; kind: 'PREPARE_LAYOUT'; nodes: Array<{id: string; label: string}> }
-  | { target: 'content'; kind: 'CONFIGURE_STYLE'; tool: 'rectangle' | 'text' | 'arrow' }
+  | { target: 'content'; kind: 'CHECK_LABEL'; expected?: string; fontSize?:number }
+  | { target: 'content'; kind: 'PREPARE_LAYOUT'; nodes: Array<{id: string; label: string;role?:string}>;title?:string;sections?:Array<{id:string;title:string}> }
+  | { target: 'content'; kind: 'CONFIGURE_STYLE'; tool: 'rectangle' | 'text' | 'arrow' | 'line';style?:VisualStyle }
   | { target: 'content'; kind: 'FINISH_STYLE' }
   | { target: 'content'; kind: 'CURSOR_EVENT'; payload: CursorEvent }
   | { target: 'content'; kind: 'OVERLAY_CLEAR' }
@@ -140,7 +141,7 @@ export default defineContentScript({
       if (ctx.isInvalid) return
       if (!message || message.target !== 'content') return
       if (message.kind === 'CHECK_LABEL') {
-        sendResponse({ ok: checkEditorLabel(message.expected) })
+        sendResponse({ ok: checkEditorLabel(message.expected,message.fontSize) })
         return
       }
       if (message.kind === 'PREPARE_LAYOUT' || message.kind === 'CONFIGURE_STYLE' || message.kind === 'FINISH_STYLE') {
@@ -148,10 +149,10 @@ export default defineContentScript({
           if (identifyEditor(location.href) !== 'excalidraw') throw new Error('This action is Excalidraw-only.')
           if (message.kind === 'PREPARE_LAYOUT') {
             await normalizeEditorZoom()
-            const measurements = await measureEditorLabels(message.nodes)
+            const measurements = await measureEditorLabels(message.nodes,message.title,message.sections)
             return { measurements, context: observe() }
           }
-          if (message.kind === 'CONFIGURE_STYLE') return configureEditorStyle(message.tool)
+          if (message.kind === 'CONFIGURE_STYLE') return configureEditorStyle(message.tool,message.style)
           finishEditorStyle()
         }
         void run().then(value => sendResponse({ ok: true, value })).catch(error => sendResponse({ ok: false, error: error instanceof Error ? error.message : String(error) }))
