@@ -65,7 +65,30 @@ try {
   const plan = response.value.pendingPlan
   await panel.screenshot({ path: path.join(output, 'review.png') })
   console.log(`Applying ${plan.nodeCount} nodes and ${plan.edgeCount} connectors through the native panel.`)
+  // Optional real-window regression: resize after the adapter's settling period,
+  // while its first text tool is being prepared, then restore during drawing.
+  // This exercises Chrome viewport changes without mocking editor observations.
+  const viewportChanges = []
+  const resizing = process.env.CANVASMITH_RESIZE_DURING_APPLY === '1' ? (async () => {
+    await editor.locator('[data-testid="toolbar-text"][aria-pressed="true"]').waitFor({ timeout: 15_000 })
+    const cdp = await context.newCDPSession(editor)
+    try {
+      const { windowId, bounds } = await cdp.send('Browser.getWindowForTarget')
+      // Recover part of Chrome's banner height, then return to its smaller
+      // viewport. Both sizes retain the space reserved by the approved layout.
+      await cdp.send('Browser.setWindowBounds', { windowId, bounds: { height: bounds.height + 24 } })
+      await editor.waitForTimeout(300)
+      viewportChanges.push(await editor.evaluate(() => ({ width: innerWidth, height: innerHeight })))
+      await editor.waitForTimeout(900)
+      await cdp.send('Browser.setWindowBounds', { windowId, bounds: { height: bounds.height } })
+      await editor.waitForTimeout(300)
+      viewportChanges.push(await editor.evaluate(() => ({ width: innerWidth, height: innerHeight })))
+      assert.equal(viewportChanges[0].height - viewportChanges[1].height, 24, 'The live viewport resize did not occur')
+      console.log('Exercised a late 24px viewport recovery and shrink during Apply.')
+    } finally { await cdp.detach() }
+  })() : undefined
   await panel.getByRole('button', { name: 'Apply', exact: true }).click()
+  if (resizing) await resizing
   await panel.locator('.progress-card h2').filter({ hasText: /^(partial|error|Cancelled)/ }).waitFor({ timeout: 90_000 })
   const result = await panel.locator('.progress-card').innerText()
   assert.ok(result.startsWith('partial'), result)
@@ -75,11 +98,18 @@ try {
   await editor.mouse.click(220, (await editor.evaluate(() => innerHeight)) - 100)
   await editor.keyboard.press('Control+a'); await editor.keyboard.press('Control+c')
   let scene
+  const clipboardDiagnostics = []
   for (let attempt = 0; attempt < 30; attempt++) {
+    if (attempt > 0 && attempt % 10 === 0) await editor.keyboard.press('Control+c')
     const text = await editor.evaluate(() => navigator.clipboard.readText())
-    try { const parsed = JSON.parse(text); if (parsed.type === 'excalidraw/clipboard') { scene = parsed; break } } catch { /* wait for asynchronous clipboard serialization */ }
+    try {
+      const parsed = JSON.parse(text)
+      if (parsed.type === 'excalidraw/clipboard') { scene = parsed; break }
+      clipboardDiagnostics.push({ attempt, type: parsed.type, elements: Array.isArray(parsed.elements) ? parsed.elements.length : undefined })
+    } catch { clipboardDiagnostics.push({ attempt, json: false, length: text.length }) }
     await editor.waitForTimeout(100)
   }
+  if (!scene) await writeFile(path.join(output, 'clipboard-diagnostics.json'), JSON.stringify(clipboardDiagnostics, null, 2))
   assert.ok(scene, 'The editor did not return native clipboard elements')
   await writeFile(path.join(output,'scene.json'),JSON.stringify(scene,null,2))
   const normalize = text => text.replace(/\s+/gu, ' ').trim()
@@ -105,7 +135,7 @@ try {
   await editor.screenshot({ path: path.join(output, 'diagram.png') })
   await panel.screenshot({ path: path.join(output, 'result.png') })
   await writeFile(path.join(output, 'scene.json'), JSON.stringify(scene, null, 2))
-  await writeFile(path.join(output, 'result.json'), JSON.stringify({ title: plan.title, nodes: plan.nodeCount, textElements: texts.length, edges: arrows.length, browser: context.browser()?.version(), viewport: await editor.evaluate(() => ({ width: innerWidth, height: innerHeight })), runtimeVerification: 'partial', testReadback: 'exact node text and endpoint identities passed' }, null, 2))
+  await writeFile(path.join(output, 'result.json'), JSON.stringify({ title: plan.title, nodes: plan.nodeCount, textElements: texts.length, edges: arrows.length, browser: context.browser()?.version(), viewport: await editor.evaluate(() => ({ width: innerWidth, height: innerHeight })), viewportChanges, runtimeVerification: 'partial', testReadback: 'exact node text and endpoint identities passed' }, null, 2))
   console.log(`Live extension check passed: ${plan.nodeCount} node labels and ${arrows.length} bound arrows. Artifacts: ${output}`)
 } catch (error) {
   if (editor && !editor.isClosed()) await editor.screenshot({ path: path.join(output, 'failure-editor.png') }).catch(() => {})

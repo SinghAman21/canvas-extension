@@ -52,7 +52,9 @@ class ExcalidrawAdapter extends GestureAdapter {
     }
     if (!approvedGeometryFits(plan,context)) throw new CanvasmithError('stale_context', 'Canvas bounds changed after review. Create a fresh plan.')
     await this.prepareTextStyle(signal)
-    return super.applyDiagramPlan({...plan,canvas:context.canvas}, signal)
+    // Preserve the reviewed bounds as the reference throughout application.
+    // Rebasing to the banner's smaller viewport would reject its later recovery.
+    return super.applyDiagramPlan(plan, signal)
   }
 
   readonly shortcuts = {

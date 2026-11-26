@@ -72,6 +72,33 @@ test('changed viewport fails before any input', async () => {
   await assert.rejects(adapter().applyDiagramPlan!({...p,canvas:{...canvas,width:1500}},new AbortController().signal), /bounds changed/)
 })
 
+test('a late debugger-banner resize and recovery preserve approved geometry during application', async () => {
+  for (const initialHeight of [canvas.height, canvas.height - 32]) {
+    const p = layoutDiagramPlan(plan([], nodes.slice(0, 1)), canvas)
+    let currentCanvas = { ...canvas, height: initialHeight }
+    let fingerprints = 0
+    let styles = 0
+    const driver = {
+      key: async () => {}, drag: async () => {}, polyline: async () => {},
+      click: async () => {}, typeText: async () => {}, checkLabelEditor: async () => {},
+      configureStyle: async () => {
+        // Chrome may finish animating its debugger banner after the initial
+        // observation has settled, then restore the height when it is dismissed.
+        currentCanvas = ++styles === 1 ? { ...canvas, height: canvas.height - 56 } : canvas
+      },
+      screenshotFingerprint: async () => String(++fingerprints)
+    }
+    const a = createExcalidrawAdapter({
+      driver,
+      observe: async () => ({ editorId: 'excalidraw', canvas: currentCanvas, zoom: 1, contextToken: 'test' }),
+      setStage: () => {}
+    } as unknown as AdapterDependencies)
+    const receipt = await a.applyDiagramPlan!(p, new AbortController().signal)
+    assert.equal(receipt.verified, 'partial')
+    assert.deepEqual(p.canvas, canvas)
+  }
+})
+
 test('long flow folds into the reported 1435 by 933 viewport', () => {
   const ns = Array.from({length:10},(_,i)=>({id:`n${i}`,label:`Process step ${i}`}))
   const p = plan(ns.slice(1).map((n,i)=>({from:ns[i]!.id,to:n.id})),ns)

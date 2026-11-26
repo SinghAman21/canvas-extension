@@ -90,7 +90,9 @@ export abstract class GestureAdapter implements DrawingAdapter {
 
   async applyDiagramPlan(plan: PositionedDiagramPlan, signal: AbortSignal): Promise<FixtureReceipt> {
     const context = await this.deps.observe()
-    if (JSON.stringify(context.canvas) !== JSON.stringify(plan.canvas)) throw new CanvasmithError('stale_context', 'Canvas bounds changed after review. Generate and review a new plan.')
+    // Use the same geometry policy before and during drawing. A late Chrome
+    // banner animation must not reintroduce an exact-bounds check here.
+    if (!approvedGeometryFits(plan, context)) throw new CanvasmithError('stale_context', 'The approved drawing no longer fits the canvas. Restore the reviewed window size or generate a new plan.')
     await this.deps.driver.key('Escape', 'Escape', signal)
     this.deps.setStage('drawing', `Creating ${plan.nodes.length} planned diagram nodes`)
     const before = await this.deps.driver.screenshotFingerprint()

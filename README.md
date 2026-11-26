@@ -346,11 +346,18 @@ canvas. The approved geometry is not moved or scaled. Width changes and clipping
 still invalidate approval. The view is checked again before each node and arrow,
 and completion clears the final selection handles.
 
+The same fit check is used at application entry and throughout drawing, including
+late banner animation and height recovery. The reviewed bounds stay the reference;
+Apply does not replace them with a temporary smaller viewport. This prevents a
+safe banner resize from triggering an exact-bounds rejection later in the run.
+
 Run the opt-in **real extension + real provider** check with:
 
 ```sh
 npm run build
 npm run test:live
+# Exercise a late 24px window-height recovery and shrink during Apply:
+CANVASMITH_RESIZE_DURING_APPLY=1 npm run test:live
 ```
 
 This requires Playwright Chromium installed, a graphical desktop, and a built-in
@@ -376,6 +383,13 @@ arrows with exact expected endpoint bindings**, at a 1030 × 824 content viewpor
 The output screenshot was visually inspected for readable labels, complete bounds
 and connector placement. Earlier iterations exposed and fixed compact-control
 failures and debugger-banner resizing that the isolated transport harness missed.
+
+On 26 November 2026, the late-resize regression passed through the actual unpacked
+extension and Groq provider in Chromium 158.0.8127.18: the content viewport changed
+from 1030 × 848 to 1030 × 824 during Apply, and clipboard readback confirmed all six
+node labels and six exact arrow endpoint pairs. The regression test also reproduced
+the former exact-bounds error before the fix. Unit checks now total 47 passing tests;
+typecheck and production build passed. Runtime verification remains partial.
 
 
 ### Meaningful layout and richer diagram styling (guide items 4–5)
