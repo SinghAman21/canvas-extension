@@ -415,3 +415,12 @@ The planner never supplies screen coordinates or arbitrary raw style values.
 Annotations have no container and cannot be connector endpoints. Edge-label text
 is still review-only. Graphical preview and automatic runtime binding readback
 remain future work; test readback does not change the runtime's partial receipt.
+
+### Compact branched flows
+
+Layout tries multiple spacing levels (48–104px) for layered and folded candidates
+while retaining measured label sizes. Feedback edges can use alternative sides
+when the preferred outer-facing ports have no safe route; node interiors and
+safe bend-click clearance remain obstacles. This avoids rejecting otherwise
+readable login flows merely because a return edge has only two permitted ports.
+The eight-node, ten-edge login/MFA/retry graph is retained as a regression fixture.

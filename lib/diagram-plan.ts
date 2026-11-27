@@ -111,8 +111,8 @@ export function layoutDiagramPlan(plan: DiagramPlan, canvas: Rect, options: { me
   const titleReserve=plan.title?Math.max(90,(options.measurements?.['@title']?.textHeight??35)+54):0
   const graphCanvas = {...canvas,y:canvas.y+titleReserve,height:canvas.height-titleReserve}
   canvas=graphCanvas
-  const horizontalGap = 80
-  const verticalGap = 64
+  let horizontalGap = 80
+  let verticalGap = 64
   const nodeOrder = new Map(plan.nodes.map((node, index) => [node.id, index]))
   const predecessors = new Map(plan.nodes.map(node => [node.id, [] as string[]]))
   const successors = new Map(plan.nodes.map(node => [node.id, [] as string[]]))
@@ -209,8 +209,13 @@ export function layoutDiagramPlan(plan: DiagramPlan, canvas: Rect, options: { me
     candidates.push(rects);candidateNames.push(vertical?'layers-vertical':'layers-horizontal')
   }
   const groups = orderedLayers.map(layer => columns.get(layer)!)
-  placement(groups,false); placement(groups,true)
+  for (const gap of [48, 64, 80, 104]) {
+    horizontalGap = gap; verticalGap = gap
+    placement(groups,false); placement(groups,true)
+  }
   const ordered = groups.flat()
+  for (const gap of [48, 80, 104]) {
+  horizontalGap = gap; verticalGap = gap
   for (let cols = ordered.length; cols >= 1; cols--) {
     const rows: DiagramNode[][] = []
     for (let i=0;i<ordered.length;i+=cols) {
@@ -218,6 +223,7 @@ export function layoutDiagramPlan(plan: DiagramPlan, canvas: Rect, options: { me
       rows.push(rows.length%2 ? row.reverse() : row)
     }
     placement(rows,true)
+  }
   }
   let best: PositionedDiagramPlan | undefined
   let bestScore=Infinity

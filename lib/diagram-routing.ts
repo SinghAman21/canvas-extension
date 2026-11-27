@@ -25,7 +25,7 @@ export function routeConnector(source: Rect,target: Rect,obstacles: Rect[],canva
     if(direct&&!obstacles.some(r=>r!==source&&r!==target&&segmentHitsRect(direct![0],direct![1],r)))return {from:direct[0],to:direct[1],points:direct}
   }
   const horizontalReturn=Math.abs(source.x-target.x)>=Math.abs(source.y-target.y)
-  const allowed=(rect:Rect)=>options.feedback?ports(rect).filter((_,i)=>horizontalReturn?i>=2:i<2):ports(rect)
+  const allowed=(rect:Rect)=>options.feedback?ports(rect).sort((a,b)=>{const preferred=(p:[Point,Point])=>horizontalReturn? p[0].x===p[1].x:p[0].y===p[1].y;return Number(preferred(b))-Number(preferred(a))}):ports(rect)
   const starts=allowed(source), ends=allowed(target)
   const xs=new Set<number>([canvas.x+60,canvas.x+canvas.width-24])
   const ys=new Set<number>([canvas.y+70,canvas.y+canvas.height-40])

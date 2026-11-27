@@ -1,7 +1,7 @@
 import { measureLabel } from '../lib/diagram-style'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { parseDiagramPlan, layoutDiagramPlan, summarizeDiagramPlan } from '../lib/diagram-plan'
+import { parseDiagramPlan, layoutDiagramPlan, summarizeDiagramPlan, segmentHitsRect } from '../lib/diagram-plan'
 import { analyzeFlow, visualStyles, visualStyle } from '../lib/visual-semantics'
 const canvas = { x: 0, y: 0, width: 1435, height: 1000 }
 const graph = parseDiagramPlan({
@@ -197,4 +197,20 @@ test('wrapped titles reserve their real height above section headings', () => {
   assert.ok(t.rect.height > 35)
   for (const heading of p.decorations!.filter((d) => d.kind === 'heading'))
     assert.ok(t.rect.y + t.rect.height <= heading.rect.y)
+})
+
+test('eight-node login flow with MFA and retry branches fits the native side panel', async () => {
+  const { readFileSync } = await import('node:fs')
+  const graph = parseDiagramPlan(JSON.parse(readFileSync(new URL('./fixtures/login-auth-plan.json', import.meta.url), 'utf8')))
+  const canvas = { x: 0, y: 0, width: 1030, height: 880 }
+  const p = layoutDiagramPlan(graph, canvas)
+  assert.equal(p.routes.length, 10)
+  for (const n of p.nodes) assert.ok(n.rect.x >= 220 && n.rect.x + n.rect.width <= 1006 && n.rect.y + n.rect.height <= 784)
+  for (const [i, route] of p.routes.entries()) {
+    for (const point of route.points) assert.ok(point.x >= 220 && point.x <= 1006 && point.y >= 70 && point.y <= 784)
+    for (let j = 1; j < route.points.length; j++) for (const n of p.nodes) {
+      if ((n.id === graph.edges[i]!.from && j === 1) || (n.id === graph.edges[i]!.to && j === route.points.length - 1)) continue
+      assert.equal(segmentHitsRect(route.points[j - 1]!, route.points[j]!, n.rect), false)
+    }
+  }
 })
