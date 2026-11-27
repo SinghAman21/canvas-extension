@@ -61,7 +61,18 @@ export abstract class GestureAdapter implements DrawingAdapter {
     await this.activateTool('selection', signal)
     await this.deps.driver.click({ x: rect.x + rect.width, y: rect.y + rect.height / 2 }, signal, `Select border of ${label}`)
     await this.deps.driver.key('Enter', 'Enter', signal)
-    if (this.id === 'excalidraw') await this.deps.driver.checkLabelEditor(signal)
+    if (this.id === 'excalidraw') {
+      try {
+        await this.deps.driver.checkLabelEditor(signal)
+      } catch (error) {
+        if (signal.aborted || !(error instanceof CanvasmithError) || error.code !== 'verification_failed') throw error
+        // A hand-drawn outline can miss the border hit target. Excalidraw's
+        // native double-click inside a shape opens its associated text directly.
+        await this.deps.driver.key('Escape', 'Escape', signal)
+        await this.deps.driver.click(center(rect), signal, `Edit label of ${label}`, 2)
+        await this.deps.driver.checkLabelEditor(signal)
+      }
+    }
     await this.deps.driver.typeText(label, signal, center(rect))
     if (this.id === 'excalidraw') await this.deps.driver.checkLabelEditor(signal, label)
     await this.deps.driver.key('Escape', 'Escape', signal)
