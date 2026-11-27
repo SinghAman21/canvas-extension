@@ -25,7 +25,7 @@ type PanelState = {
 
 export const usePanelStore = create<PanelState>(set => ({
   status: initialStatus,
-  settings: { provider: 'groq', model: 'openai/gpt-oss-120b', hasApiKey: false, cursorVisible: true },
+  settings: { provider: 'groq', model: 'openai/gpt-oss-120b', hasApiKey: false, cursorVisible: false },
   busy: false,
   prompt: '',
   setStatus: status => set({ status }),

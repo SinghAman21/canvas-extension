@@ -91,7 +91,7 @@ function createOverlay() {
   const style = document.createElement('style')
   style.textContent = `
     :host { pointer-events: none; }
-    .cursor { position: fixed; width: 24px; height: 30px; transform: translate3d(24px,24px,0);
+    .cursor { position: fixed; width: 24px; height: 30px; opacity: 0; transform: translate3d(24px,24px,0);
       transition: opacity 120ms ease; will-change: transform; filter: drop-shadow(0 3px 5px #0b102033); }
     .cursor svg { display: block; overflow: visible; }
     .label { position: absolute; left: 22px; top: 17px; max-width: 220px; white-space: nowrap;
@@ -112,6 +112,7 @@ function createOverlay() {
 
   return {
     event(event: CursorEvent) {
+      cursor.style.opacity = '1'
       cursor.style.transform = `translate3d(${event.x}px, ${event.y}px, 0)`
       cursor.classList.toggle('down', event.type === 'down')
       if (event.label) {
@@ -121,7 +122,7 @@ function createOverlay() {
         labelTimer = window.setTimeout(() => cursor.classList.remove('active'), 1100)
       }
     },
-    clear() { cursor.classList.remove('active', 'down'); label.textContent = '' },
+    clear() { cursor.style.opacity = '0'; cursor.classList.remove('active', 'down'); label.textContent = '' },
     remove() { clearTimeout(labelTimer); host.remove() }
   }
 }

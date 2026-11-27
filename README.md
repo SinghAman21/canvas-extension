@@ -11,9 +11,10 @@ For the planned readability and design improvements, see the [diagram quality im
 - **Connect without debugger mode:** detect the active supported editor and read the visible canvas bounds and controls through a content script. This does not attach Chrome's debugger.
 - **Test connection:** run a fixed gesture fixture that attempts to draw two labeled rectangles, an arrow, and a selection/move. **This modifies the open document.** Chrome shows its debugger banner only during the run; Canvasmith detaches afterward.
 - **Send a prompt:** request a structured diagram plan from a configured OpenAI, Anthropic, Google, Groq, or xAI account using your own model ID and API key. The response is validated before use.
-- **Review before applying:** see the plan title, node labels, directed relationships, and counts; choose **Apply** or **Discard**. Applying a plan currently targets **Excalidraw only** and modifies the open document.
-- **Guide planning with skills:** bundle base and per-editor Markdown instructions, or import an additional `.md`/`.txt` skill for the connected editor.
-- **Choose cursor visibility:** display or suppress Canvasmith's visual cursor during tests and application. Hiding it does **not** disable browser input or Chrome's debugger banner.
+- **Refine plans in conversation:** send follow-up prompts, review each complete plan, choose one, then select **Execute**. Execution currently targets **Excalidraw only** and modifies the open document.
+- **Guide planning with packaged skills:** base and per-editor Markdown instructions are bundled with the extension. Custom skill upload is not available.
+- **Save the conversation for this browser session:** the **Save session** action stores the chat locally in `chrome.storage.session`.
+- **Choose cursor visibility:** the visual cursor is hidden by default and appears only when enabled in Settings. Hiding it does **not** disable browser input or Chrome's debugger banner.
 
 | Capability | Excalidraw | tldraw | draw.io |
 | --- | --- | --- | --- |
@@ -36,19 +37,21 @@ npm run build
 2. Turn on **Developer mode**.
 3. Click **Load unpacked** and select this project's `.output/chrome-mv3` directory.
 4. Open `https://excalidraw.com/`, `https://tldraw.com/`, `https://www.tldraw.com/`, or `https://app.diagrams.net/`.
-5. Click the Canvasmith toolbar icon to open its side panel and choose **Connect current tab**.
+5. Click the Canvasmith toolbar icon to open its side panel and choose **Connect**.
 
 After source changes, run `npm run build`, click **Reload** on the Canvasmith card at `chrome://extensions`, and reload the editor tab if the content script changed. If the build changes permissions, Chrome may ask you to review them. `npm run dev` starts WXT's development workflow; use the production build above for the unpacked-extension workflow documented here. Run `npm run typecheck` to check TypeScript.
 
 ## Plan and drawing workflow
 
+For stronger prompts, write down your preferences in a note or chat, describe the diagram you want, turn those details into a clear prompt, and paste it here. Read each generated plan, then iterate with follow-up details until it matches what you want.
+
 1. Open **Settings** and select a provider, its **exact provider-native model ID**, and an API key. Settings are saved for the current browser session. Provider credentials are required before **Send** becomes available.
 2. Connect the supported editor tab. The background worker asks the content script to identify the editor and report the canvas rectangle, viewport, and visible controls. Connection itself does not attach a debugger.
-3. Optionally import a custom editor skill in Settings. The imported text augments the packaged skill for **that editor only**; only import files you trust. It is included in requests sent to your provider.
-4. Write a prompt and click **Send**. Canvasmith constructs the provider instruction from `skills/base.md`, the matching `skills/<editor>.md`, any imported skill, and the plan schema. The extension sends the prompt to the selected provider; it does not run an on-device model.
-5. Canvasmith parses and validates the returned JSON: 1–12 labeled nodes, up to 24 directed edges, unique node IDs, valid endpoints, no self-edges or duplicate edges. Cyclic return edges are retained and routed separately from dependency ranking. It assigns coordinates locally from the directed graph and visible canvas bounds. The AI is not allowed to supply screen coordinates.
-6. The side panel displays the plan title and counts. **Apply** is a separate, user-triggered step; **Discard** removes the pending plan.
-7. For Excalidraw, **Apply** temporarily attaches `chrome.debugger`, dispatches mouse/keyboard events to draw rectangles, text, and arrows, checks text-editor entry for every label, records screenshot change only as diagnostic evidence, reports partial verification, and detaches in a `finally` block. Stop requests are handled at input boundaries.
+3. Write a prompt and send it. Canvasmith constructs the provider instruction from `skills/base.md`, the matching `skills/<editor>.md`, and the plan schema. The extension sends the prompt to the selected provider; it does not run an on-device model.
+4. Canvasmith parses and validates the returned JSON: 1–12 labeled nodes, up to 24 directed edges, unique node IDs, valid endpoints, no self-edges or duplicate edges. Cyclic return edges are retained and routed separately from dependency ranking. It assigns coordinates locally from the directed graph and visible canvas bounds. The AI is not allowed to supply screen coordinates.
+5. The side panel displays a plan card with its title, counts, steps, and connections. Add follow-up instructions to get another complete plan. Select the plan you prefer and click **Execute**.
+6. For Excalidraw, **Execute** temporarily attaches `chrome.debugger`, dispatches mouse/keyboard events to draw rectangles, text, and arrows, checks text-editor entry for every label, records screenshot change only as diagnostic evidence, reports partial verification, and detaches in a `finally` block. Stop requests are handled at input boundaries.
+7. Click **Save session** to keep the conversation in client-side browser session storage. The connection still needs to be re-established after a background-worker restart.
 
 A simplified plan shape:
 
@@ -73,12 +76,12 @@ flowchart TD
     Panel -->|versioned runtime messages| Worker[MV3 background service worker]
     Worker -->|observe context| Content[Content script on supported editor]
     Content -->|canvas bounds and visible controls| Worker
-    Worker -->|packaged and imported skills| Planner[Planner / provider client]
+    Worker -->|packaged skills| Planner[Planner / provider client]
     Planner -->|HTTP request with prompt and instruction| Provider[Selected AI provider]
     Provider -->|JSON response| Validator[Plan validation]
     Validator --> Layout[Local dependency-layer layout]
-    Layout -->|pending plan summary| Panel
-    Panel -->|user approves Apply| Worker
+    Layout -->|plan summary| Panel
+    Panel -->|user chooses and executes a plan| Worker
     Worker -->|temporary chrome.debugger attachment| Driver[CDP input driver]
     Driver -->|mouse and keyboard gestures| Editor[Open Excalidraw tab]
     Driver -->|optional cursor events| Content
@@ -89,26 +92,24 @@ flowchart TD
 | Component | Files | Responsibility |
 | --- | --- | --- |
 | Extension declaration | `wxt.config.ts` | MV3 permissions, supported editor hosts, and provider hosts. |
-| Panel | `entrypoints/sidepanel/App.tsx`, `entrypoints/sidepanel/store.ts`, `entrypoints/sidepanel/styles.css` | Prompt and settings UI, connect/test/review/apply controls, and in-memory panel state. |
-| Background | `entrypoints/background.ts` | Message dispatch, active-tab connection, provider settings, skill storage, pending plan, fixture/apply lifecycle, temporary debugger ownership. |
+| Panel | `entrypoints/sidepanel/App.tsx`, `entrypoints/sidepanel/store.ts`, `entrypoints/sidepanel/styles.css` | Conversation, plan selection, settings, connect, and execute controls. |
+| Background | `entrypoints/background.ts` | Message dispatch, active-tab connection, provider settings, session plan storage, fixture/execute lifecycle, temporary debugger ownership. |
 | Page observer | `entrypoints/content.ts`, `lib/sites.ts` | Detect supported sites; report visible canvas, viewport, and controls; show an optional non-interactive cursor overlay. |
 | Planner and skills | `lib/planner.ts`, `lib/skills.ts`, `skills/*.md` | Build editor-specific instructions and call the selected provider directly. |
 | Plan and layout | `lib/diagram-plan.ts` | Validate graph structure and assign dependency-based screen positions. Layout is deterministic for a given plan and canvas rectangle, but uses barycenter ordering, routes around node obstacles and penalizes crossings, and rejects plans that do not fit at readable size. |
 | Browser-input adapters | `lib/input-driver.ts`, `lib/adapters/*` | Attach to the tab only for an explicit run; send CDP input commands; map editor-specific shortcuts and gesture sequences. |
 | Shared protocol | `lib/contracts.ts`, `lib/errors.ts` | Versioned panel/background request types, status, observation types, and errors. |
 
-`CONNECT` calls `OBSERVE_CONTEXT` on the content script; it does **not** call `chrome.debugger.attach`. `RUN_FIXTURE` and Excalidraw `APPLY_PLAN` do attach. The editor connection, full pending plan, and run controller live in background-worker memory and are not durable; the UI receives the ordered node labels and directed relationships for review. Browser navigation or closing the tab disconnects the current connection. A background-worker restart can lose connection and pending-plan state, so reconnect and generate a new plan if that happens.
+`CONNECT` calls `OBSERVE_CONTEXT` on the content script; it does **not** call `chrome.debugger.attach`. `RUN_FIXTURE` and Excalidraw `APPLY_PLAN` do attach. Full plans and provider settings use `chrome.storage.session`; the active editor connection and run controller live in background-worker memory. Browser navigation or closing the tab disconnects the current connection. After a background-worker restart, reconnect to the same tab before executing a saved plan; the viewport may still need a fresh plan.
 
 ### Skills and storage
 
 - `skills/base.md` and `skills/excalidraw.md`, `skills/tldraw.md`, `skills/drawio.md` are packaged with the build and inserted into provider instructions for the matching editor.
-- To import your own skill, **connect an editor → Settings → Editor skill → choose `.md` or `.txt`**. Imported text is stored in `chrome.storage.local` under an editor-specific key, limited to 12,000 characters, and can be removed in Settings. It is *additional guidance*, not executable extension code.
-- The panel's **Loaded instructions** chips in `App.tsx` are currently hard-coded display descriptions and version labels. They do not enumerate the actual imported file contents or guarantee any particular output.
-- Provider/model/API key and cursor preference use `chrome.storage.session`. Prompt draft text lives only in the panel's Zustand memory. The pending positioned plan and connection state live only in background-worker memory. Canvasmith does not currently implement durable plan history or recovery.
+- Provider/model/API key, cursor preference, and generated plans use `chrome.storage.session`. **Save session** stores the conversation and prompt draft there too. Session storage is local to the browser session and is cleared when the browser session ends.
 
 ### Permissions and privacy
 
-The extension requests `sidePanel`, `storage`, `activeTab`, `scripting`, and `debugger` permissions; host permissions cover the supported editors and configured provider API hosts. The selected provider receives the prompt, the assembled instructions (including any imported skill), and the provider request metadata. Provider requests may incur charges and are subject to that provider's data handling and rate limits. API keys are kept in `chrome.storage.session` and sent directly to the configured provider; do not paste credentials into prompts or skill files.
+The extension requests `sidePanel`, `storage`, `activeTab`, `scripting`, and `debugger` permissions; host permissions cover the supported editors and configured provider API hosts. The selected provider receives the prompt, relevant earlier conversation context, the assembled packaged instructions, and provider request metadata. Provider requests may incur charges and are subject to that provider's data handling and rate limits. API keys are kept in `chrome.storage.session` and sent directly to the configured provider; do not paste credentials into prompts.
 
 Chrome's debugger warning appears when the user runs a fixture or approves Excalidraw Apply. Restricting host permissions does not suppress Chrome's warning. The current screenshot-difference check observes only that some pixels changed: it does **not** prove the requested shapes or their text/bindings were created correctly.
 
@@ -130,23 +131,23 @@ Chrome's debugger warning appears when the user runs a fixture or approves Excal
 
 ### Side-panel workflow update
 
-Connect the editor first, then use **Configure provider** when configuration is missing.
-**Create plan** sends your prompt and imported skill text to the selected provider.
-Review the ordered labels and directed relationships before **Apply** (Excalidraw only)
-or **Discard**. Applying changes the open document. Completion reports observed actions,
-not verification of labels or connections. Inspect the editor for partial output after
-failure or cancellation before retrying. Applied plans are consumed to prevent accidental reapplication.
+Connect the editor with the button at the top, then configure a provider in Settings.
+Send a prompt to receive a plan card. Send follow-up messages for revised complete plans,
+select a plan, and choose **Execute** (Excalidraw only). Execution changes the open document.
+Completion reports observed actions, not verification of labels or connections. Inspect the
+editor for partial output after failure or cancellation before retrying. Executed plans are
+consumed to prevent accidental reapplication. **Save session** stores the chat locally for
+the current browser session.
 
-Settings is a separate screen. Keys remain session-scoped; changing provider no longer
-reuses another provider's key. Packaged instructions are available in expandable disclosures,
-with custom-skill status and removal in Settings. The document-changing fixture is under
-**Connection diagnostic**, not the primary composer. Provider requests time out after 60 seconds.
-Stopping planning ignores its eventual response; it does not retract a request already sent.
+Keys remain session-scoped; changing provider does not reuse another provider's key.
+The cursor starts hidden and can be enabled in Settings. Provider requests time out after
+60 seconds. Stopping planning ignores its eventual response; it does not retract a request
+already sent.
 
 Manual verification checklist (visual/browser verification remains outstanding):
 - At 320px and 480px panel widths, check empty, unconfigured, connected, plan-ready,
   running, failed, cancelled and completed states for clipping and scroll access.
-- Tab through Connect, Settings, fields, disclosures, Create plan, Apply/Discard and Stop.
+- Tab through Connect, Settings, fields, plan details, plan selection, Execute, Save session, and Stop.
   Confirm visible focus and Enter/Space activation; check announcements with a screen reader.
 - Disconnect/restart the background worker, reload the panel, reconnect and create a new plan.
 - Check reduced-motion mode, long node labels, no edges, provider rejection, and a slow request.
@@ -221,11 +222,9 @@ would be too wide. Extremely dense graphs and long unbroken tokens may still fai
 
 Fresh sessions default to **Groq / `openai/gpt-oss-120b`**. Explicitly saved provider
 settings take precedence. Switching to Groq in Settings selects that model automatically.
-For local development, `.env.local` may supply `VITE_GROQ_API_KEY`; the local build
-uses it for Groq when there is no saved credential. This file is gitignored, but the
-key is embedded in the built extension: remove the variable and rebuild before sharing
-the bundle. **Forget key** suppresses the development fallback for the current session.
-No live Groq request is part of the automated tests.
+No credential is embedded in the extension bundle. Enter an API key in Settings before
+sending a prompt; the eye button checks the text you entered, and Settings shows only
+the final four characters after saving. No live Groq request is part of the automated tests.
 
 ### Connection recovery after install/reload
 

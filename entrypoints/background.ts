@@ -6,20 +6,20 @@ import { defineBackground } from 'wxt/utils/define-background'
 import { createDrawingAdapter } from '../lib/adapters/registry'
 import type { DrawingAdapter } from '../lib/adapters/types'
 import { layoutDiagramPlan, summarizeDiagramPlan, type PositionedDiagramPlan } from '../lib/diagram-plan'
-import { getPackagedSkill } from '../lib/skills'
 import { planDiagram } from '../lib/planner'
 import {
   PROTOCOL_VERSION, panelRequestSchema,
   type BackgroundEvent, type ConnectionStatus, type ObservedContext,
-  type EditorId, type EditorSkillStatus, type ProviderSettings, type RuntimeResponse
+  type EditorId, type ProviderSettings, type RuntimeResponse
 } from '../lib/contracts'
 import { CanvasmithError } from '../lib/errors'
 import { CdpInputDriver } from '../lib/input-driver'
 import { identifyEditor, isSupportedUrl } from '../lib/sites'
 
 const SETTINGS_KEY = 'canvasmith-provider-settings'
-const customSkillKey = (editorId: EditorId) => `canvasmith-custom-skill:${editorId}`
+const PLANS_KEY = 'canvasmith-session-plans'
 type StoredSettings = { provider: ProviderSettings['provider']; model: string; apiKey?: string; cursorVisible?: boolean }
+type SavedPlan = { id: string; tabId: number; editorId: EditorId; plan: PositionedDiagramPlan }
 
 class ExtensionRuntime {
   private status: ConnectionStatus = {
@@ -33,7 +33,6 @@ class ExtensionRuntime {
   private driver?: CdpInputDriver
   private adapter?: DrawingAdapter
   private abortController?: AbortController
-  private pendingPlan?: PositionedDiagramPlan
   private releasingDebugger = false
 
   state() { return this.status }
@@ -86,6 +85,11 @@ class ExtensionRuntime {
     }
   }
 
+  private async savedPlans(): Promise<SavedPlan[]> {
+    const value = (await chrome.storage.session.get(PLANS_KEY))[PLANS_KEY]
+    return Array.isArray(value) ? value as SavedPlan[] : []
+  }
+
   async runFixture() {
     if (!this.status.connected || !this.status.tabId || !this.status.editorId) {
       throw new CanvasmithError('not_attached', 'Connect to a supported editor before running the test.')
@@ -93,10 +97,9 @@ class ExtensionRuntime {
     if (this.abortController) throw new CanvasmithError('run_in_progress', 'A run is already active.')
 
     const tabId = this.status.tabId
-    const { cursorVisible } = await this.getSettings()
     const controller = new AbortController()
     const driver = new CdpInputDriver(tabId, async event => {
-      if (cursorVisible) await chrome.tabs.sendMessage(tabId, { target: 'content', kind: 'CURSOR_EVENT', payload: event }).catch(() => {})
+      if ((await this.getSettings()).cursorVisible) await chrome.tabs.sendMessage(tabId, { target: 'content', kind: 'CURSOR_EVENT', payload: event }).catch(() => {})
     })
     this.abortController = controller
     const runId = crypto.randomUUID()
@@ -131,40 +134,9 @@ class ExtensionRuntime {
     } finally {
       this.abortController = undefined
       await this.releaseBrowserControl()
+      void chrome.tabs.sendMessage(tabId, { target: 'content', kind: 'OVERLAY_CLEAR' }).catch(() => {})
       if (this.status.connected) this.publish({ debuggerAttached: false })
     }
-  }
-
-  private async customSkill(editorId: EditorId) {
-    const stored = await chrome.storage.local.get(customSkillKey(editorId))
-    const value = stored[customSkillKey(editorId)]
-    return typeof value === 'string' ? value : null
-  }
-
-  async getEditorSkill(payload: unknown): Promise<EditorSkillStatus> {
-    const request = v.parse(v.object({ editorId: v.picklist(['excalidraw', 'tldraw', 'drawio']) }), payload)
-    const custom = await this.customSkill(request.editorId)
-    return {
-      editorId: request.editorId,
-      packagedVersion: getPackagedSkill(request.editorId).match(/version:\s*([^\n]+)/i)?.[1] ?? 'bundled',
-      hasCustomSkill: Boolean(custom),
-      customSkillCharacters: custom?.length ?? 0
-    }
-  }
-
-  async saveEditorSkill(payload: unknown): Promise<EditorSkillStatus> {
-    const request = v.parse(v.object({
-      editorId: v.picklist(['excalidraw', 'tldraw', 'drawio']),
-      content: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(12000))
-    }), payload)
-    await chrome.storage.local.set({ [customSkillKey(request.editorId)]: request.content })
-    return this.getEditorSkill({ editorId: request.editorId })
-  }
-
-  async removeEditorSkill(payload: unknown): Promise<EditorSkillStatus> {
-    const request = v.parse(v.object({ editorId: v.picklist(['excalidraw', 'tldraw', 'drawio']) }), payload)
-    await chrome.storage.local.remove(customSkillKey(request.editorId))
-    return this.getEditorSkill({ editorId: request.editorId })
   }
 
   private planningGeneration = 0
@@ -175,28 +147,38 @@ class ExtensionRuntime {
     if (!this.status.connected || !this.status.tabId) {
       throw new CanvasmithError('not_attached', 'Connect to a supported editor before sending a prompt.')
     }
-    const request = v.parse(v.object({ prompt: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(4000)) }), payload)
+    const request = v.parse(v.object({
+      prompt: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(4000)),
+      context: v.optional(v.pipe(v.string(), v.maxLength(8000)))
+    }), payload)
     const stored = (await chrome.storage.session.get(SETTINGS_KEY))[SETTINGS_KEY] as StoredSettings | undefined
     this.publish({ stage: 'planning-layout', detail: 'Requesting a structured diagram plan from the configured provider.', error: undefined, pendingPlan: undefined })
-    this.pendingPlan = undefined
     try {
     const effective = effectiveSettings(stored)
-    const plan = await planDiagram({ ...effective, hasApiKey: Boolean(effective.apiKey) }, request.prompt, this.status.editorId!, await this.customSkill(this.status.editorId!))
+    const prompt = request.context?.trim()
+      ? `Revise the complete diagram using the conversation so far. Return a full replacement plan, including earlier requirements that still apply.\n\n${request.context}\n\nLatest user request: ${request.prompt}`
+      : request.prompt
+    const plan = await planDiagram({ ...effective, hasApiKey: Boolean(effective.apiKey) }, prompt, this.status.editorId!)
     if (generation !== this.planningGeneration) return
     const context = await this.observe(this.status.tabId)
+    let positioned: PositionedDiagramPlan
     if (context.editorId === 'excalidraw') {
       this.publish({ detail: 'Preparing a readable layout: setting the editor view to 100% and measuring 20px labels. Existing shapes are unchanged.' })
       const prepared = await chrome.tabs.sendMessage(this.status.tabId, { target: 'content', kind: 'PREPARE_LAYOUT', nodes: plan.nodes,title:plan.title,sections:plan.sections }, { frameId: 0 }) as { ok: boolean; value?: {context: ObservedContext; measurements: Record<string, LabelMeasurement>}; error?: string }
       if (generation !== this.planningGeneration) return
       if (!prepared.ok || !prepared.value) throw new CanvasmithError('verification_failed', prepared.error ?? 'Could not prepare editor text and zoom.')
-      this.pendingPlan = layoutDiagramPlan(plan, prepared.value.context.canvas, { measurements: prepared.value.measurements, context: prepared.value.context })
-    } else this.pendingPlan = layoutDiagramPlan(plan, context.canvas)
+      positioned = layoutDiagramPlan(plan, prepared.value.context.canvas, { measurements: prepared.value.measurements, context: prepared.value.context })
+    } else positioned = layoutDiagramPlan(plan, context.canvas)
+    const reply = { id: crypto.randomUUID(), summary: summarizeDiagramPlan(positioned) }
+    const previous = await this.savedPlans()
+    if (generation !== this.planningGeneration) return
+    await chrome.storage.session.set({ [PLANS_KEY]: [...previous, { id: reply.id, tabId: this.status.tabId, editorId: this.status.editorId!, plan: positioned }].slice(-20) })
     this.publish({
       stage: 'paused',
-      detail: `Plan ready: ${this.pendingPlan.nodes.length} nodes and ${this.pendingPlan.edges.length} connectors. Review and apply it when ready. Excalidraw uses a 100% view and a 20px preset; Apply updates tool defaults without restyling existing shapes.`,
-      pendingPlan: summarizeDiagramPlan(this.pendingPlan)
+      detail: `Plan ready: ${positioned.nodes.length} nodes and ${positioned.edges.length} connectors. Review it or ask for changes.`,
+      pendingPlan: reply.summary
     })
-    return summarizeDiagramPlan(this.pendingPlan)
+    return reply
     } catch (error) {
       if (generation !== this.planningGeneration) return
       this.publish({ stage: 'error', detail: 'Planning failed. Check provider settings or simplify your prompt, then try again.' })
@@ -205,28 +187,30 @@ class ExtensionRuntime {
   }
 
   discardPlan() {
-    this.pendingPlan = undefined
     this.publish({ stage: 'idle', detail: 'Discarded the pending diagram plan.', pendingPlan: undefined })
   }
 
-  async applyPlan() {
+  async applyPlan(payload: unknown) {
     if (!this.status.connected || !this.status.tabId || !this.status.editorId) {
       throw new CanvasmithError('not_attached', 'Connect to a supported editor before applying a plan.')
     }
-    if (!this.pendingPlan) throw new CanvasmithError('plan_not_found', 'Send a prompt and review its plan before applying it.')
+    const request = v.parse(v.object({ planId: v.string() }), payload)
+    const saved = (await this.savedPlans()).find(item => item.id === request.planId)
+    if (!saved || saved.tabId !== this.status.tabId || saved.editorId !== this.status.editorId) {
+      throw new CanvasmithError('plan_not_found', 'This plan is unavailable for the connected tab. Create a fresh plan.')
+    }
     if (this.status.editorId !== 'excalidraw') {
       throw new CanvasmithError('unsupported_editor_action', 'Applying AI-generated plans is currently validated only for Excalidraw. You can still use Test connection on this editor.')
     }
     if (this.abortController) throw new CanvasmithError('run_in_progress', 'A browser-input run is already active.')
 
     const tabId = this.status.tabId
-    const plan = this.pendingPlan
-    this.pendingPlan = undefined
+    const plan = saved.plan
+    await chrome.storage.session.remove(PLANS_KEY)
     this.publish({ pendingPlan: undefined })
-    const { cursorVisible } = await this.getSettings()
     const controller = new AbortController()
     const driver = new CdpInputDriver(tabId, async event => {
-      if (cursorVisible) await chrome.tabs.sendMessage(tabId, { target: 'content', kind: 'CURSOR_EVENT', payload: event }).catch(() => {})
+      if ((await this.getSettings()).cursorVisible) await chrome.tabs.sendMessage(tabId, { target: 'content', kind: 'CURSOR_EVENT', payload: event }).catch(() => {})
     })
     this.abortController = controller
     const runId = crypto.randomUUID()
@@ -245,7 +229,6 @@ class ExtensionRuntime {
       if (!adapter.applyDiagramPlan) throw new CanvasmithError('unsupported_editor_action', 'This editor does not support applying structured plans.')
 
       const receipt = await adapter.applyDiagramPlan(plan, controller.signal)
-      this.pendingPlan = undefined
       this.publish({
         stage: receipt.verified === 'verified' ? 'complete' : 'partial',
         detail: receipt.changed ? 'Drawing actions completed; visual changes observed. Partially verified: text entry checked; committed labels and arrow bindings are unverified. Inspect the editor before continuing.' : 'Drawing actions ended without confirmed visual changes. Inspect the editor before retrying.',
@@ -263,6 +246,7 @@ class ExtensionRuntime {
     } finally {
       this.abortController = undefined
       await this.releaseBrowserControl()
+      void chrome.tabs.sendMessage(tabId, { target: 'content', kind: 'OVERLAY_CLEAR' }).catch(() => {})
       if (this.status.connected) this.publish({ debuggerAttached: false })
     }
   }
@@ -280,7 +264,6 @@ class ExtensionRuntime {
     const tabId = this.status.tabId
     await this.releaseBrowserControl()
     if (tabId) void chrome.tabs.sendMessage(tabId, { target: 'content', kind: 'OVERLAY_CLEAR' }).catch(() => {})
-    this.pendingPlan = undefined
     this.status = {
       connected: false,
       debuggerAttached: false,
@@ -311,7 +294,7 @@ class ExtensionRuntime {
   async getSettings(): Promise<ProviderSettings> {
     const stored = (await chrome.storage.session.get(SETTINGS_KEY))[SETTINGS_KEY] as StoredSettings | undefined
     const { apiKey, ...settings } = effectiveSettings(stored)
-    return { ...settings, hasApiKey: Boolean(apiKey) }
+    return { ...settings, hasApiKey: Boolean(apiKey), keyHint: apiKey ? apiKey.slice(-4) : undefined }
   }
 
   async saveSettings(payload: unknown) {
@@ -326,10 +309,13 @@ class ExtensionRuntime {
     await chrome.storage.session.set({
       [SETTINGS_KEY]: {
         provider: next.provider, model: next.model,
-        apiKey: next.apiKey || (previous?.provider === next.provider ? effectiveSettings(previous).apiKey : next.provider === 'groq' ? effectiveSettings().apiKey : undefined),
+        apiKey: next.apiKey || (previous?.provider === next.provider ? effectiveSettings(previous).apiKey : undefined),
         cursorVisible: next.cursorVisible
       } satisfies StoredSettings
     })
+    if (!next.cursorVisible && this.status.tabId) {
+      void chrome.tabs.sendMessage(this.status.tabId, { target: 'content', kind: 'OVERLAY_CLEAR' }).catch(() => {})
+    }
     return this.getSettings()
   }
 
@@ -383,15 +369,12 @@ export default defineBackground(() => {
           case 'DISCONNECT': value = await runtime.disconnect(); break
           case 'RUN_FIXTURE': value = await runtime.runFixture(); break
           case 'PLAN_PROMPT': value = await runtime.planPrompt(request.payload); break
-          case 'APPLY_PLAN': value = await runtime.applyPlan(); break
+          case 'APPLY_PLAN': value = await runtime.applyPlan(request.payload); break
           case 'DISCARD_PLAN': value = runtime.discardPlan(); break
           case 'STOP': value = runtime.stop(); break
           case 'GET_SETTINGS': value = await runtime.getSettings(); break
           case 'SAVE_SETTINGS': value = await runtime.saveSettings(request.payload); break
           case 'FORGET_KEY': value = await runtime.forgetKey(); break
-          case 'GET_EDITOR_SKILL': value = await runtime.getEditorSkill(request.payload); break
-          case 'SAVE_EDITOR_SKILL': value = await runtime.saveEditorSkill(request.payload); break
-          case 'REMOVE_EDITOR_SKILL': value = await runtime.removeEditorSkill(request.payload); break
         }
         return { ok: true, requestId: request.requestId, value }
       } catch (error) {
